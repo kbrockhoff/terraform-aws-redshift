@@ -56,15 +56,17 @@ Standing up Redshift well takes much more than the `aws_redshift_cluster` or
    `awsrs-mpg`).
 3. **Switch safely.** Changing `deployment_type` takes a snapshot, restores it
    into the new model, and only then removes the old one. Data is never lost by
-   accident. Clients connect through a **stable DNS name** that the module points
-   at whichever model is live, so a switch needs no client change.
+   accident. Clients can connect through an optional **stable DNS name** (off by
+   default) that the module points at whichever model is live, so a switch needs
+   no client change.
 4. **Cost advisor (recommends only).** A Lambda reads usage metrics
    (RPU-seconds, query hours, storage) and publishes a recommendation, serverless
    or provisioned with a node type and count, with the estimated monthly cost of
    each. It never changes the deployment; an operator acts on it by changing
    `deployment_type`.
 5. **Users and access as code.** Manage database users, groups and roles, map IAM
-   Identity Center groups to Redshift roles, and set up authentication profiles.
+   Identity Center groups to Redshift roles (optional, off by default), and set
+   up authentication profiles.
    SQL runs through a **module Lambda that calls the Redshift Data API** by
    default, with other execution methods available (see SQL Execution).
 6. **Datashares.** Producer and consumer datashares across namespaces, clusters,
@@ -367,8 +369,17 @@ does not mention these, and the module needs them:
 - The module owns its IAM role and log groups by default and accepts existing
   ones.
 - The admin password is managed by AWS in Secrets Manager unless one is supplied.
-- Clients use a stable DNS name, so endpoint changes do not reach them.
+- A stable DNS name is available so endpoint changes do not reach clients. It is
+  optional behind a flag that defaults to false in every environment type; enabling
+  it requires a hosted zone, and a certificate is optional.
+- IAM Identity Center integration is optional behind a flag that defaults to false
+  in every environment type; enabling it requires the Identity Center instance.
 - The cost advisor only recommends; it never switches the deployment.
+- MissionCritical is not supported on serverless in the MVP: its 5-minute RPO cannot be met by
+  serverless backups (recovery points about every 30 minutes). The module rejects it until
+  provisioned support arrives; cross-region backup copies come then too.
+- Shared data catalog / lakehouse registration is in the MVP as an optional feature, off by
+  default. Zero-ETL integrations stay out of scope.
 
 ## Open Questions
 
@@ -386,10 +397,8 @@ does not mention these, and the module needs them:
    Terraform resources exist for serverless snapshot schedules and snapshot copy
    configuration.
 6. **Price-performance target versus base capacity** as the serverless default.
-7. **Exact RPO/RTO numbers** per environment type, and whether MissionCritical
-   requires a cross-Region copy.
-8. **Zero-ETL and the lakehouse.** Is Glue Data Catalog / SageMaker Lakehouse
-   registration in the MVP?
-9. **Drift detection between applies.** The Lambda runs only when the input
+7. **Exact RPO/RTO numbers** per environment type for provisioned, including how MissionCritical's
+   5-minute RPO is met.
+8. **Drift detection between applies.** The Lambda runs only when the input
    changes or on demand. Should it also run on a schedule and report drift
    to the alarm SNS topic?

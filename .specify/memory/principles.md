@@ -1,36 +1,30 @@
 <!--
 Sync Impact Report
 ==================
-Version change: (unversioned template) → 1.0.0
-Bump rationale: MAJOR (initial ratification). Every placeholder is replaced with principles
-derived from intent.md and README.md for the Redshift module.
+Version change: 1.0.0 → 1.1.0
+Bump rationale: MINOR. Materially changes the Enhanced-tier guidance of two principles: the stable
+DNS name and single sign-on become capabilities every deployment can enable, off by default, rather
+than requirements for UAT, Production and MissionCritical. Both depend on external resources (a DNS
+zone and certificate, an identity provider instance) that a reusable module cannot assume exist. No
+principle is removed or renamed, and the intent of each is unchanged.
 
-Modified principles: none (first version)
+Modified principles:
+- Protect Warehouse Data by Default — single sign-on moves from an Enhanced requirement to an
+  opt-in capability available in every tier; access still declared as code in every tier
+- Insulate Clients from Change — the stable name is opt-in in every tier; when enabled it MUST
+  survive replacement and model switches; certificate optional; outputs remain stable in every tier
 
-Added sections:
-- Cloud Architecture Principles: Protect Warehouse Data by Default; Never Lose Data by Accident;
-  Pay Only for the Warehouse the Workload Needs; Insulate Clients from Change; Make Operations
-  Observable and Accountable
-- IaC Code Principles: Define One Validated Contract for Both Models; Secure by Construction;
-  Manage Database State Idempotently; Make Dependencies Explicit; Validate Before Merge; Lock
-  Versions and Release Semantically
-- Implementation Approaches: Environment-Driven Defaults; Serverless First, Provisioned by Choice;
-  Compose, Don't Accumulate
-- Governance
-
+Added sections: none
 Removed sections: none
 
 Templates and commands reviewed:
-- ✅ .specify/templates/plan-template.md — Principles Check is generic and reads this file; no
-  change needed
-- ✅ .specify/templates/spec-template.md, tasks-template.md — no mandatory sections added or
-  removed; no change needed
-- ✅ .claude/commands/iac.*.md — no outdated references; no change needed
-- ✅ README.md, intent.md — consistent with these principles
-- ⚠ AGENTS.md — its style guide says to avoid dependencies through data sources. Make
-  Dependencies Explicit allows one exception (NetworkTags lookups for subnets and security groups
-  when IDs are not supplied). Clarify AGENTS.md, or in the terraform-module template so
-  sync-from-template does not undo it.
+- ✅ .specify/templates/plan-template.md, spec-template.md, tasks-template.md — no change needed
+- ✅ .claude/commands/iac.*.md — no change needed
+- ✅ specs/001-serverless-warehouse/spec.md — already matches (FR-017, FR-031, FR-032; Clarifications
+  session 2026-12-22)
+- ✅ intent.md — "use stable DNS name" decision refined below
+- ⚠ AGENTS.md — carried over from 1.0.0: clarify the NetworkTags lookup exception (Make Dependencies
+  Explicit), preferably in the terraform-module template
 
 Deferred TODOs: none
 -->
@@ -52,9 +46,11 @@ opening network access or storing passwords.
 
 - **Baseline** (Ephemeral, Development, Testing): Customer-managed key, TLS required, private
   endpoint, platform-managed admin credential, least-privilege roles, user and audit logging on.
-- **Enhanced** (UAT, Production, MissionCritical): Adds credential rotation, centralized identity
-  (single sign-on mapped to database roles) as the normal way people connect, and explicit
+- **Enhanced** (UAT, Production, MissionCritical): Adds credential rotation and explicit
   authorization for every data share across accounts.
+- **Any tier, opt-in**: Single sign-on mapped to database roles is available in every environment
+  type behind an explicit flag that is off by default, because it depends on an identity provider
+  the module does not own. When enabled, it MUST fail early if that provider is not supplied.
 
 ### Never Lose Data by Accident
 
@@ -87,15 +83,18 @@ advises and MUST NOT alter the deployment on its own.
 
 Applications, BI tools and data pipelines connect to the warehouse long after it is deployed. If
 the endpoint changes whenever the deployment model changes, the database is restored, or the
-underlying resources are replaced, every client breaks. Clients MUST connect through a stable name
-that the module moves to whichever deployment is live, and the module's outputs keep the same names
-and meaning regardless of the deployment model. A switch between models is an operator decision
-with a planned cut-over, not a client migration.
+underlying resources are replaced, every client breaks. The module's outputs MUST keep the same
+names and meaning regardless of the deployment model, in every environment type. The module MUST
+offer a stable name that it moves to whichever deployment is live; because the name depends on a
+DNS zone the module does not own, it is opt-in behind an explicit flag that is off by default in
+every environment type. When enabled, the name MUST survive replacement, restore and model switches,
+and MUST fail early if no zone is supplied. A switch between models is an operator decision with a
+planned cut-over, and consumers who want it to be invisible to clients enable the stable name.
 
-- **Baseline**: Module outputs are identical in shape for every deployment model; a stable name is
-  optional.
-- **Enhanced**: A stable name with a certificate that matches it is required, so TLS verification
-  works across cut-overs.
+- **Baseline**: Outputs identical in shape for every deployment model; stable name available,
+  off by default.
+- **Enhanced**: Same as Baseline. Enabling the stable name with a certificate that matches it is
+  recommended so TLS verification works across cut-overs, but is never forced.
 
 ### Make Operations Observable and Accountable
 
@@ -230,4 +229,4 @@ affect existing consumers include migration guidance in the CHANGELOG.
 (file layout, style and test patterns) lives in `AGENTS.md`, which changes more often and MUST NOT
 contradict these principles.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-22 | **Last Amended**: 2026-12-22
+**Version**: 1.1.0 | **Ratified**: 2026-12-22 | **Last Amended**: 2026-12-22
