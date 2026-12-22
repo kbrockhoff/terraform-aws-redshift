@@ -39,6 +39,9 @@
     cross-region backup copies move out of scope.
   - Q2 → B: shared data catalog registration is in the MVP as an optional feature, off by default
     (FR-020); later requirements renumbered.
+- Iteration 3 (amendment 2026-12-22): added FR-021, querying Apache Iceberg tables in managed
+  open-table storage through the shared data catalog (opt-in, read in place); later requirements
+  renumbered. Re-validated: all items still pass, no cloud-specific names.
 - Terms such as "preview", "apply", "module" and `environment_type` are kept: they describe the
   module's contract, not a specific tool.
 - Items marked incomplete require spec updates before `/iac.plan`

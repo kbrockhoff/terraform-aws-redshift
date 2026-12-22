@@ -36,6 +36,12 @@ name MUST let those arrive without breaking consumers.
   later changes or removal are ignored, and re-restoring an existing warehouse requires an explicit
   separate action guarded by deletion protection and the final backup.
 
+### Session 2026-12-22 (amendment)
+
+- Q: Must the warehouse access managed open-table storage? → A: Yes. It MUST support querying
+  Apache Iceberg tables in the organization's managed open-table storage through the shared data
+  catalog, opt-in, read in place (FR-021).
+
 ## Problem Statement *(mandatory)*
 
 ### Current State
@@ -116,7 +122,8 @@ encrypted serverless warehouse that:
   access only by explicit consumer choice.
 - **FR-010**: Infrastructure MUST route the warehouse's traffic to object storage through the
   private network by default (enhanced private routing), and MUST document the outbound rule and
-  route the supplied firewall rule groups need for data loads to work.
+  route the supplied firewall rule groups need for data loads and for queries against managed
+  open-table storage (FR-021) to work.
 - **FR-011**: Infrastructure MUST let the consumer create managed private endpoints to the
   workgroup in other networks or accounts.
 - **FR-012**: Infrastructure MUST create a default workload role the warehouse uses for loading and
@@ -151,91 +158,99 @@ encrypted serverless warehouse that:
   data catalog, so its databases can be discovered and governed alongside the lakehouse and used
   from the unified analytics studio. Registration MUST be optional, off by default in every
   environment type, and MUST grant the catalog only the access the registration needs.
-- **FR-021**: Infrastructure MUST apply declared database state by **reconciling**: read the current
+- **FR-021**: Infrastructure MUST support querying tables held in the organization's managed
+  open-table storage (Apache Iceberg tables managed in object storage), discovered through the
+  shared data catalog. The consumer declares which table stores and namespaces the warehouse may
+  access. Access MUST be granted to the warehouse's workload role and to declared database roles
+  only for those declared tables, through the catalog's fine-grained permissions, and MUST NOT
+  require copying the data into the warehouse. The feature MUST be optional and off by default in
+  every environment type, and works independently of registering the warehouse in the catalog
+  (FR-020).
+- **FR-022**: Infrastructure MUST apply declared database state by **reconciling**: read the current
   state, run only the statements needed to match the declaration, restore declared objects changed
   outside the module, and remove what it created when the warehouse's declared objects are removed
   or the module is destroyed. Applying the same declaration twice MUST change nothing.
   Reconciliation MUST be scoped to objects the module declared: it records which users, roles,
   groups, grants and data shares it created, and MUST NOT alter or drop any object it did not
   declare (such as users created by hand, by another tool, or carried in from a restored backup).
-- **FR-022**: By default, Infrastructure MUST run the reconciliation through a module-owned
+- **FR-023**: By default, Infrastructure MUST run the reconciliation through a module-owned
   serverless function that calls the warehouse's managed HTTPS query API, using temporary
   identity-based database credentials. This path MUST NOT need network access from the machine
   running the deployment, inbound firewall rules, or a stored password. Use of the admin secret
   MUST be an option.
-- **FR-023**: Infrastructure MUST support two alternative execution methods that consume the same
+- **FR-024**: Infrastructure MUST support two alternative execution methods that consume the same
   declaration: a consumer-configured database provider for the deployment tool, and output-only,
   where the module emits the SQL for external tooling and runs nothing.
-- **FR-024**: A failed SQL statement MUST fail the deployment, reporting the failing statement and
+- **FR-025**: A failed SQL statement MUST fail the deployment, reporting the failing statement and
   the database's error, with secret values redacted.
 
 #### Backup, Restore and Deletion
 
-- **FR-025**: Infrastructure MUST take scheduled manual backups (snapshots) at the frequency and
+- **FR-026**: Infrastructure MUST take scheduled manual backups (snapshots) at the frequency and
   retention derived from the environment type, in addition to the platform's automatic recovery
   points.
-- **FR-026**: Infrastructure MUST be able to create the warehouse from an existing backup instead of
+- **FR-027**: Infrastructure MUST be able to create the warehouse from an existing backup instead of
   an empty database. The source can be a serverless snapshot, a recovery point or a provisioned
   cluster snapshot. The restore source MUST be used only at creation: changing or removing it on an
   existing warehouse MUST produce no change in the preview and MUST NOT replace or overwrite the
   warehouse. Restoring an existing warehouse again requires an explicit, separate action that is
-  subject to deletion protection (FR-028) and the final backup (FR-027).
-- **FR-027**: Infrastructure MUST take a final backup before it deletes or replaces the namespace,
+  subject to deletion protection (FR-029) and the final backup (FR-028).
+- **FR-028**: Infrastructure MUST take a final backup before it deletes or replaces the namespace,
   except in Ephemeral environments, which MAY skip it.
-- **FR-028**: Infrastructure MUST provide a deletion-protection input that defaults to on for
+- **FR-029**: Infrastructure MUST provide a deletion-protection input that defaults to on for
   Production and off for every other environment type. While it is on, any change that would delete
   or replace the namespace MUST fail. To decommission, an operator sets it to off and applies, then
-  destroys; the final backup in FR-027 still runs.
-- **FR-029**: Infrastructure MUST replace the workgroup whenever it replaces the namespace (the
+  destroys; the final backup in FR-028 still runs.
+- **FR-030**: Infrastructure MUST replace the workgroup whenever it replaces the namespace (the
   platform refuses to delete a namespace that still has a workgroup), and MUST document which
   inputs cause replacement.
-- **FR-030**: Infrastructure MUST reject `environment_type = MissionCritical` at preview, with a
+- **FR-031**: Infrastructure MUST reject `environment_type = MissionCritical` at preview, with a
   message explaining that its RPO cannot be met by serverless backups and that MissionCritical
   arrives with provisioned support. Cross-region backup copies are not part of the MVP.
 
 #### Stable Connection Name
 
-- **FR-031**: Infrastructure MUST provide a stable DNS name feature controlled by an explicit
+- **FR-032**: Infrastructure MUST provide a stable DNS name feature controlled by an explicit
   enable flag that defaults to false in every environment type. When enabled, Infrastructure MUST
   publish a stable DNS name for the workgroup endpoint in a consumer-supplied DNS zone (private by
   default) and MUST fail at preview if no zone is supplied. The name MUST keep pointing at the live
   endpoint across warehouse replacement and future deployment-model switches. When disabled, no DNS
   record is created and clients use the endpoint address output.
-- **FR-032**: When the stable DNS name is enabled, Infrastructure MUST support associating a
+- **FR-033**: When the stable DNS name is enabled, Infrastructure MUST support associating a
   consumer-supplied certificate with it so TLS verification succeeds against the stable name. The
   certificate is optional and never required by environment type.
 
 #### Observability and Accountability
 
-- **FR-033**: Infrastructure MUST create log groups for connection, user-change and user-activity
+- **FR-034**: Infrastructure MUST create log groups for connection, user-change and user-activity
   audit logs **before** the warehouse starts writing to them, with retention and encryption derived
   from the environment type, and MUST create the reconciliation function's log group the same way.
-- **FR-034**: Infrastructure MUST create alarms on compute capacity in use, queued queries, stored
+- **FR-035**: Infrastructure MUST create alarms on compute capacity in use, queued queries, stored
   data volume and reconciliation failures, sent to a notification topic (created by the module or
   supplied), and MUST enable them by default for Production.
-- **FR-035**: Infrastructure MUST apply the common tags from the organization's context module to
+- **FR-036**: Infrastructure MUST apply the common tags from the organization's context module to
   every resource, add module name, version and environment type tags, and add data tags to data
   storage resources.
 
 #### Cost
 
-- **FR-036**: Infrastructure MUST create compute usage limits (compute-hours per period) with a
+- **FR-037**: Infrastructure MUST create compute usage limits (compute-hours per period) with a
   breach action derived from the environment type, and MUST allow usage limits on cross-region data
   sharing.
-- **FR-037**: Infrastructure MUST output an estimated monthly cost broken down by component
+- **FR-038**: Infrastructure MUST output an estimated monthly cost broken down by component
   (compute at the configured capacity and assumed usage, stored data, backups, secret, key, logs,
   alarms, function).
 
 #### Module Contract
 
-- **FR-038**: Infrastructure MUST derive security, recovery, monitoring, logging and cost settings
+- **FR-039**: Infrastructure MUST derive security, recovery, monitoring, logging and cost settings
   from `environment_type`, and MUST use only explicit configuration values when it is `None`.
-- **FR-039**: Infrastructure MUST create no resources when the module is disabled.
-- **FR-040**: Infrastructure MUST output, in a structured form usable by automated agents: the stable
+- **FR-040**: Infrastructure MUST create no resources when the module is disabled.
+- **FR-041**: Infrastructure MUST output, in a structured form usable by automated agents: the stable
   name, endpoint address and port, namespace and workgroup identifiers, database name, admin secret
   reference, workload role references, key reference, active deployment model, log group names and
   the cost estimate. Outputs MUST NOT contain secret values.
-- **FR-041**: Infrastructure MUST publish the permissions needed to deploy it (a least-privilege
+- **FR-042**: Infrastructure MUST publish the permissions needed to deploy it (a least-privilege
   deployer policy) covering every resource the module creates.
 
 ### Non-Functional Requirements
@@ -261,7 +276,7 @@ encrypted serverless warehouse that:
   | Testing | 24h | 48h |
   | UAT | 12h | 24h |
   | Production | 1h | 4h |
-  | MissionCritical | not supported in the MVP (FR-030) | — |
+  | MissionCritical | not supported in the MVP (FR-031) | — |
 
 - The warehouse's managed storage remains available through the loss of one availability zone
   (inherited from the platform); the module adds no single-zone component in the data path.
@@ -390,13 +405,16 @@ code) support consumers operating under SOC 2, HIPAA, PCI DSS or GDPR.
 - [ ] Destroying a Development deployment takes a final backup first; destroying a Production
   deployment is blocked while deletion protection is on, and succeeds with a final backup after it
   is turned off and applied.
-- [ ] A preview with `environment_type = MissionCritical` fails with the FR-030 message.
+- [ ] A preview with `environment_type = MissionCritical` fails with the FR-031 message.
 - [ ] With single sign-on enabled, a member of a mapped identity-provider group connects with the
   mapped database role; with it disabled (the default), no integration is created; enabling it
   without an identity provider reference fails at preview.
 - [ ] With catalog registration enabled, the warehouse's databases are visible in the shared data
   catalog; with it disabled (the default), nothing is registered.
 - [ ] A SQL failure during reconciliation fails the apply with the statement and error shown.
+- [ ] With managed open-table storage access enabled, a declared database role can query a declared
+  table in place, and querying a table outside the declared stores and namespaces is denied; with
+  it disabled (the default), the warehouse has no access to managed open-table storage.
 - [ ] Changing or removing the restore source on an existing warehouse shows no change in the
   preview.
 - [ ] A declared user changed by hand in the database is restored on the next apply.
@@ -415,8 +433,8 @@ code) support consumers operating under SOC 2, HIPAA, PCI DSS or GDPR.
 - Names and tags come from the organization's context module and are passed in as a name prefix
   and tag maps.
 - How to restore a warehouse from a backup through the deployment tool is still being researched
-  (tracked separately). FR-026 stands; the plan chooses the mechanism.
-- How the final backup is taken before deletion (FR-027) is an implementation decision for the plan.
+  (tracked separately). FR-027 stands; the plan chooses the mechanism.
+- How the final backup is taken before deletion (FR-028) is an implementation decision for the plan.
 - Default compute capacity, usage limits, backup frequency and retention, and log retention per
   environment are set in the plan's environment defaults, consistent with the RPO/RTO table above.
 - Periodic drift detection for database state between applies is not required in the MVP; the
@@ -428,6 +446,8 @@ code) support consumers operating under SOC 2, HIPAA, PCI DSS or GDPR.
   specifications).
 - Creating networks, subnets, firewall rule groups, object storage routes, DNS zones or
   certificates.
+- Creating managed open-table stores, namespaces or tables, or integrating them with the shared
+  data catalog (the lakehouse module owns them; this module only reads them).
 - Schemas, tables, data loading, transformation jobs and BI tooling.
 - Zero-ETL integrations from operational databases.
 - Workload management queues and query monitoring rules beyond the database settings in FR-005.
@@ -444,7 +464,10 @@ code) support consumers operating under SOC 2, HIPAA, PCI DSS or GDPR.
 - A DNS zone for the stable name, and optionally a certificate, when the stable DNS name is
   enabled.
 - An existing single sign-on identity provider instance, when single sign-on is enabled.
-- The organization's shared data catalog, when catalog registration (FR-020) is enabled.
+- The organization's shared data catalog, when catalog registration (FR-020) or managed open-table
+  storage access (FR-021) is enabled.
+- Existing managed open-table storage, its tables, and its integration with the shared data
+  catalog, when managed open-table storage access (FR-021) is enabled.
 - A notification topic, when the consumer supplies one instead of letting the module create it.
 - The platform's pricing data for the cost estimate.
 

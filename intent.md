@@ -91,6 +91,8 @@ Standing up Redshift well takes much more than the `aws_redshift_cluster` or
 
 - Provisioned clusters, switching between models, and the cost advisor Lambda
   (all follow the serverless MVP).
+- Creating S3 table buckets, namespaces or tables, or their catalog
+  integration (owned by `terraform-aws-lakehouse`).
 - Creating the VPC, subnets, security groups or S3 gateway endpoint (use
   `terraform-aws-vpc`).
 - Managing schemas, tables or data loads (`COPY` jobs, dbt, ETL).
@@ -187,6 +189,12 @@ Standing up Redshift well takes much more than the `aws_redshift_cluster` or
   that creates the share.
 - **Glue Data Catalog / lakehouse registration** of the namespace, so it works
   with `terraform-aws-lakehouse` and SageMaker Unified Studio.
+- **Amazon S3 Tables access.** Query Apache Iceberg tables in S3 table buckets
+  in place, through the Glue Data Catalog integration, with Lake Formation
+  permissions granted to the default IAM role and to declared database roles
+  for only the declared table buckets and namespaces. Optional, off by default;
+  read-only in the MVP. Table buckets and tables are created by
+  `terraform-aws-lakehouse`, not this module.
 - **Monitoring.** CloudWatch alarms (serverless: compute capacity, queries
   queued, storage; provisioned: CPU, disk space, health) to the template's SNS
   topic.
@@ -380,6 +388,8 @@ does not mention these, and the module needs them:
   provisioned support arrives; cross-region backup copies come then too.
 - Shared data catalog / lakehouse registration is in the MVP as an optional feature, off by
   default. Zero-ETL integrations stay out of scope.
+- Amazon S3 Tables access is in the MVP: read-only, in place, through the Glue
+  Data Catalog, optional and off by default.
 
 ## Open Questions
 
