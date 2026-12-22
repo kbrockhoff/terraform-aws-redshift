@@ -267,7 +267,7 @@ into a new namespace or cluster:
 | `Ephemeral` | No final snapshot, shortest retention | None | Off | Smallest capacity; serverless usage limit that deactivates |
 | `Development` | Daily snapshot, 1-day retention | None | Off | Small capacity; pause/resume schedule for provisioned |
 | `Testing` | Daily snapshot | None | Off | As Development |
-| `UAT` | Snapshot every 12h | None | Off | Production-like capacity, usage limit that logs |
+| `UAT` | Snapshot every 12h | None | Alarms on | Production-like capacity, usage limit that emits a metric |
 | `Production` | Hourly, final snapshot required, `prevent_destroy` | Multi-AZ (provisioned) | Alarms on | Usage limit that emits a metric |
 | `MissionCritical` | Every 5 minutes (recovery points), cross-Region copy | Multi-AZ, cross-Region copy | Alarms on | As Production |
 

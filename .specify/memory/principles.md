@@ -1,30 +1,24 @@
 <!--
 Sync Impact Report
 ==================
-Version change: 1.0.0 → 1.1.0
-Bump rationale: MINOR. Materially changes the Enhanced-tier guidance of two principles: the stable
-DNS name and single sign-on become capabilities every deployment can enable, off by default, rather
-than requirements for UAT, Production and MissionCritical. Both depend on external resources (a DNS
-zone and certificate, an identity provider instance) that a reusable module cannot assume exist. No
-principle is removed or renamed, and the intent of each is unchanged.
+Version change: 1.1.0 → 1.2.0
+Bump rationale: MINOR. Materially changes guidance in two principles after /iac.analyze found the
+spec and plan in conflict with them (findings D1, D3). No principle is removed or renamed.
 
 Modified principles:
-- Protect Warehouse Data by Default — single sign-on moves from an Enhanced requirement to an
-  opt-in capability available in every tier; access still declared as code in every tier
-- Insulate Clients from Change — the stable name is opt-in in every tier; when enabled it MUST
-  survive replacement and model switches; certificate optional; outputs remain stable in every tier
+- Protect Warehouse Data by Default — credentials are platform-managed and rotated by default; a
+  consumer may explicitly supply one (opt-out), which MUST never be stored in configuration, state
+  or outputs
+- Never Lose Data by Accident — Enhanced no longer blocks destroy in every tier: Production blocks
+  destroy by default and UAT may opt in; final snapshots remain mandatory in Enhanced
 
 Added sections: none
 Removed sections: none
 
 Templates and commands reviewed:
-- ✅ .specify/templates/plan-template.md, spec-template.md, tasks-template.md — no change needed
-- ✅ .claude/commands/iac.*.md — no change needed
-- ✅ specs/001-serverless-warehouse/spec.md — already matches (FR-017, FR-031, FR-032; Clarifications
-  session 2026-12-22)
-- ✅ intent.md — "use stable DNS name" decision refined below
-- ⚠ AGENTS.md — carried over from 1.0.0: clarify the NetworkTags lookup exception (Make Dependencies
-  Explicit), preferably in the terraform-module template
+- ✅ .specify/templates/*.md, .claude/commands/iac.*.md — no change needed
+- ✅ specs/001-serverless-warehouse/spec.md — FR-014 records the opt-out; FR-029 already matches
+- ⚠ AGENTS.md — NetworkTags lookup exception (carried over; task T050)
 
 Deferred TODOs: none
 -->
@@ -38,8 +32,8 @@ Deferred TODOs: none
 A data warehouse holds an organization's consolidated business data, and one exposed endpoint,
 leaked admin password or broad grant exposes all of it. Data MUST be encrypted at rest with a
 customer-controlled key and in transit with TLS required. Endpoints are private unless a consumer
-explicitly opts out. Credentials are managed by the platform and rotated, never handled by people
-or stored in configuration. Every human, workload and consuming account gets only the database,
+explicitly opts out. Credentials are managed by the platform and rotated by default; a consumer
+may explicitly supply one instead, but it MUST never be stored in configuration, state or outputs. Every human, workload and consuming account gets only the database,
 schema and object access its purpose requires, and that access is declared as code rather than
 granted by hand. Administrative paths into the database (such as running SQL) MUST NOT require
 opening network access or storing passwords.
@@ -63,8 +57,9 @@ before apply, never discovered after it.
 
 - **Baseline**: Snapshots at the environment's RPO with short retention. Ephemeral environments
   may skip the final snapshot and allow forced teardown.
-- **Enhanced**: Destroy is blocked, a final snapshot is always taken, retention covers the
-  recovery window, and MissionCritical keeps a copy in a second region.
+- **Enhanced**: A final snapshot is always taken, retention covers the recovery window, and
+  MissionCritical keeps a copy in a second region. Production blocks destroy by default; UAT can
+  opt in, because UAT environments are routinely rebuilt.
 
 ### Pay Only for the Warehouse the Workload Needs
 
@@ -229,4 +224,4 @@ affect existing consumers include migration guidance in the CHANGELOG.
 (file layout, style and test patterns) lives in `AGENTS.md`, which changes more often and MUST NOT
 contradict these principles.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-22 | **Last Amended**: 2026-12-22
+**Version**: 1.2.0 | **Ratified**: 2026-12-22 | **Last Amended**: 2026-12-22

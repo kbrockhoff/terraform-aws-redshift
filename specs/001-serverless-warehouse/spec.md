@@ -137,7 +137,8 @@ encrypted serverless warehouse that:
   store and log services to use it and nothing broader.
 - **FR-014**: Infrastructure MUST keep the admin password in a managed secret store, generated and
   rotated by the platform, by default. A consumer-supplied password MUST be accepted only through a
-  mechanism that keeps it out of state, previews and outputs.
+  mechanism that keeps it out of state, previews and outputs. Supplying a password is an explicit
+  opt-out from platform management and rotation, and is documented as such.
 - **FR-015**: Infrastructure MUST allow the secret to be encrypted with a key different from the
   warehouse key.
 
@@ -175,9 +176,11 @@ encrypted serverless warehouse that:
   declare (such as users created by hand, by another tool, or carried in from a restored backup).
 - **FR-023**: By default, Infrastructure MUST run the reconciliation through a module-owned
   serverless function that calls the warehouse's managed HTTPS query API, using temporary
-  identity-based database credentials. This path MUST NOT need network access from the machine
-  running the deployment, inbound firewall rules, or a stored password. Use of the admin secret
-  MUST be an option.
+  identity-based database credentials after a one-time setup that uses the platform-managed admin
+  secret. This path MUST NOT need network access from the machine running the deployment, inbound
+  firewall rules, or a password in configuration. It therefore requires the platform-managed admin
+  password (FR-014); with a consumer-supplied password, the consumer MUST choose the output-only
+  method, and preview MUST say so.
 - **FR-024**: Infrastructure MUST support two alternative execution methods that consume the same
   declaration: a consumer-configured database provider for the deployment tool, and output-only,
   where the module emits the SQL for external tooling and runs nothing.
@@ -227,7 +230,9 @@ encrypted serverless warehouse that:
   from the environment type, and MUST create the reconciliation function's log group the same way.
 - **FR-035**: Infrastructure MUST create alarms on compute capacity in use, queued queries, stored
   data volume and reconciliation failures, sent to a notification topic (created by the module or
-  supplied), and MUST enable them by default for Production.
+  supplied), and MUST enable them by default for UAT and Production. Infrastructure MUST also
+  send the warehouse's platform events (for example capacity, maintenance and failure events) to
+  the same topic when alarms are enabled.
 - **FR-036**: Infrastructure MUST apply the common tags from the organization's context module to
   every resource, add module name, version and environment type tags, and add data tags to data
   storage resources.
@@ -263,7 +268,8 @@ encrypted serverless warehouse that:
 - Re-applying an unchanged configuration completes reconciliation in under 1 minute and runs no
   data-changing statements.
 - Default database settings cancel any query that runs longer than the environment's maximum query
-  time (4 hours by default), so a stalled load cannot bill indefinitely.
+  time (1 hour by default in Ephemeral, Development and Testing; 4 hours in UAT and Production),
+  so a stalled load cannot bill indefinitely.
 
 #### Availability
 
@@ -314,7 +320,7 @@ encrypted serverless warehouse that:
   zero changes, measured by the test suite on every pull request.
 - **Access correctness**: After every apply, database users, roles and grants match the declaration
   with zero differences, measured by the reconciliation function's post-apply report.
-- **Alerting**: Alarms for Production profiles deliver to the notification topic within 5 minutes
+- **Alerting**: Alarms for UAT and Production profiles deliver to the notification topic within 5 minutes
   of the threshold breach, verified during release testing.
 - **Cost transparency**: The estimated monthly cost is within ±20% of the billed cost for the
   module's fixed components (key, secret, logs, alarms, function) in the first full month.

@@ -128,6 +128,10 @@ Terraform destroys dependents first:
 To decommission Production: set `backup_config.deletion_protection = false`, apply (this updates
 the operations input), then destroy.
 
+Namespace replacement follows the same order because both invocations are replaced with the
+namespace (`replace_triggered_by` on `namespace_id`). The protection check and final snapshot
+therefore run against the old namespace before it is deleted.
+
 ## 4. Network Paths
 
 | Path | From → To | Requirement |

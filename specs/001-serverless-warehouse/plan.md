@@ -61,7 +61,7 @@ MissionCritical rejected in the MVP; None (explicit values).
 
 ## Principles Check
 
-Principles v1.1.0. Every gate passes. Items marked † are recorded in Complexity Tracking.
+Principles v1.2.0. Every gate passes (re-checked after /iac.analyze remediation, 2026-12-22). Items marked † are recorded in Complexity Tracking.
 
 | Principle | Gate | How the plan satisfies it |
 |-----------|------|---------------------------|
@@ -113,6 +113,11 @@ Principles v1.1.0. Every gate passes. Items marked † are recorded in Complexit
 
 **Lambda: warehouse operations** (`aws_lambda_function.warehouse_ops`, Python 3.13, arm64,
 256 MB, 900 s)
+
+Both invocations (`warehouse_ops` and `sql_reconcile`) set `lifecycle.replace_triggered_by =
+[aws_redshiftserverless_namespace.this.namespace_id]`, so a namespace replacement destroys them
+first. That runs the delete handler (protection check, final snapshot) against the old namespace
+before it is deleted.
 
 Invoked by `aws_lambda_invocation.warehouse_ops` (`lifecycle_scope = "CRUD"`). It depends on the
 namespace and workgroup, so Terraform destroys it before them. Its handler:
@@ -268,14 +273,14 @@ Defaults in `local.environment_defaults` (extends the existing map). `None` uses
 | Base capacity (RPU) | 4 | 4 | 4 | 8 | 32 |
 | Max capacity (RPU) | 16 | 32 | 32 | 64 | 256 |
 | Usage limit (RPU-hours / period) | 8 / daily | 24 / daily | 24 / daily | 1,000 / monthly | 10,000 / monthly |
-| Usage limit breach action | deactivate | deactivate | deactivate | log | emit-metric |
+| Usage limit breach action | deactivate | deactivate | deactivate | emit-metric | emit-metric |
 | `max_query_execution_time` (s) | 3,600 | 3,600 | 3,600 | 14,400 | 14,400 |
 | Scheduled snapshots | none | daily, keep 7 days | daily, keep 7 days | every 12 h, keep 14 days | hourly, keep 7 days + daily, keep 35 days |
 | Final snapshot on destroy | no | yes, keep 7 days | yes, keep 7 days | yes, keep 30 days | yes, keep indefinitely |
 | Deletion protection | off | off | off | off | **on** |
-| Audit log retention (days) | 7 | 7 | 14 | 90 | 365 |
-| Lambda log retention (days) | 7 | 7 | 14 | 90 | 365 |
-| Alarms | off | off | off | off | on |
+| Audit log retention (days) | 7 | 7 | 14 | 365 | 365 |
+| Lambda log retention (days) | 7 | 7 | 14 | 365 | 365 |
+| Alarms | off | off | off | on | on |
 | KMS deletion window (days) | 7 | 7 | 14 | 14 | 30 |
 | `MissionCritical` | rejected by validation (FR-031) | | | | |
 
@@ -283,7 +288,7 @@ Recovery: Production RPO 1 h is met by the 30-minute recovery points plus hourly
 4 h by restore into a new namespace through the module (`restore_from`). Development and Testing
 RPO 24 h by daily snapshots; UAT 12 h by 12-hourly snapshots.
 
-**Alarms** (Production default, `alarms_config`; research.md R4), namespace
+**Alarms** (UAT and Production default, `alarms_config`; research.md R4), namespace
 `AWS/Redshift-Serverless`, all sent to the existing SNS topic (module-created or supplied):
 
 - `ComputeCapacity` ≥ 90% of `max_capacity` for 3 × 5 min
@@ -293,12 +298,16 @@ RPO 24 h by daily snapshots; UAT 12 h by 12-hourly snapshots.
 - namespace storage growth (metric name confirmed from `list-metrics` during implementation)
 - `AWS/Lambda` `Errors` ≥ 1 for each function
 
+**Platform events** (FR-035, when alarms are enabled): an EventBridge rule on source
+`aws.redshift-serverless`, filtered to this namespace and workgroup, sending to the SNS topic.
+Confirm the event source and detail types during implementation.
+
 ### Complexity Level
 
 **Both levels, selected per deployment by `environment_type`.** This is a reusable module.
 Baseline (Ephemeral, Development, Testing) gives a secure, small, cheap warehouse that stops at its
-usage limit. Enhanced (UAT, Production) adds larger capacity, longer retention, alarms and deletion
-protection. The two Lambdas exist in both levels because they deliver requirements the provider
+usage limit. Enhanced (UAT, Production) adds larger capacity, longer retention and alarms; Production also
+turns on deletion protection by default (UAT may opt in). The two Lambdas exist in both levels because they deliver requirements the provider
 cannot (restore, snapshots, final snapshot, reconciliation). They are created only when a feature
 needs them:
 
