@@ -2,6 +2,6 @@
   "database": "dolt",
   "backend": "dolt",
   "dolt_mode": "embedded",
-  "dolt_database": "tm",
-  "project_id": "22f54700-f8f2-4409-9688-97cde5581060"
+  "dolt_database": "awsrs",
+  "project_id": "0275366e-1a68-45b2-8dfd-b0de4819c2ba"
 }
