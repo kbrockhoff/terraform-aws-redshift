@@ -1,48 +1,19 @@
-# Terraform Module Template
+# AWS Redshift Terraform Module
 
-> **📋 Template Setup Instructions**
->
-> After cloning this template repository, complete these setup steps:
->
-> 1. **Configure GitHub repository settings:**
->    - Under **Settings → Actions → General**
->      - Enable **Allow all actions and reusable workflows**
->      - Set **Workflow permissions** to "Read and write permissions"
->      - Enable **Workflow permissions** "Allow GitHub Actions to create and approve pull requests"
->
-> 2. **Configure repository secrets:**
->    - Under **Settings → Environments**
->      - Create `development` environment
->      - Add `AWS_ROLE_ARN` secret for GitHub Actions AWS access to your AWS development account
->    - Under **Settings → Secrets and variables → Actions → Repository secrets**
->      - Add `RELEASE_PLEASE_TOKEN` secret (Personal Access Token with repo permissions)
->    - For AWS authentication, ensure your IAM role has cross-account trust with GitHub OIDC
->
-> 3. **Configure main branch protection:**
->    - Under **Settings → Rules → Rulesets**
->      - Create new ruleset which applies to default branch and is set to Active
->      - Enable **Require a pull request before merging**
->      - Enable other rules as needed for your workflow
->
-> 4. **Replace placeholder text:**
->    - Find and replace all instances of `replace-me` with your actual module name
->    - Find and replace all instances of `replace` with appropriate values
->    - Update `CLOUD` and `XXX` placeholders with your target cloud provider and resources
->
-> 5. **Update module metadata:**
->    - Modify `locals.tf` → `ModuleName` to match your module using Terraform registry naming conventions
->    - Update repository URLs and documentation
->    - Customize examples and tests for your specific resources
-
-This is a standardized multi-cloud Terraform module template that follows Brockhoff Cloud standards and integrates with the
-`terraform-external-context` module for consistent naming and tagging across AWS, Azure, and GCP.
+Provisions a Redshift serverless namespace or provisioned cluster along with
+associated user management, identity center integration, datashares, snapshotting,
+backups, and monitoring. Has ability to provision a new empty database or recreate
+from a snapshot. Enables switching between serverless and provisioned and provides
+a Lambda to monitor which is most cost effective.
 
 ## Features
 
-- Feature 1
-- Feature 2
-- Feature 3
-- **Multi-Cloud Support**: Works across AWS, Azure, and GCP with consistent interfaces
+- **Serverless or Provisioned**: Deploys a Redshift Serverless namespace/workgroup or a provisioned cluster, with the ability to switch between them
+- **Database Creation or Restore**: Provisions a new empty database or recreates one from a snapshot
+- **User Management**: Manages database users, including IAM Identity Center integration
+- **Datashares**: Configures Redshift datashares for cross-account and cross-cluster data sharing
+- **Snapshots and Backups**: Scheduled snapshots and backup retention aligned to environment RPO/RTO
+- **Cost Advisor Lambda**: Monitors usage to recommend whether serverless or provisioned is more cost effective
 - **Context Integration**: Leverages terraform-external-context for standardized naming and tagging
 - **Environment-Aware**: Automatically adjusts configuration based on environment type
 - **Security-First**: Built-in encryption, monitoring, and compliance features
@@ -56,7 +27,7 @@ This is a standardized multi-cloud Terraform module template that follows Brockh
 
 ```hcl
 module "example" {
-  source = "path/to/terraform-module"
+  source = "kbrockhoff/redshift/aws"
 
   # ... other required arguments ...
 }
@@ -66,7 +37,7 @@ module "example" {
 
 ```hcl
 module "example" {
-  source = "path/to/terraform-module"
+  source = "kbrockhoff/redshift/aws"
 
   # ... all available arguments ...
 }
@@ -97,7 +68,7 @@ the table below. Cost optimization settings focus on shutting down resources dur
 
 ```hcl
 module "dev_resources" {
-  source = "path/to/terraform-module"
+  source = "kbrockhoff/redshift/aws"
   
   name_prefix      = "dev-usw2"
   environment_type = "Development"
@@ -113,7 +84,7 @@ module "dev_resources" {
 
 ```hcl
 module "prod_resources" {
-  source = "path/to/terraform-module"
+  source = "kbrockhoff/redshift/aws"
   
   name_prefix      = "prod-usw2"
   environment_type = "Production"
@@ -130,7 +101,7 @@ module "prod_resources" {
 
 ```hcl
 module "custom_resources" {
-  source = "path/to/terraform-module"
+  source = "kbrockhoff/redshift/aws"
   
   name_prefix      = "custom-usw2"
   environment_type = "None"

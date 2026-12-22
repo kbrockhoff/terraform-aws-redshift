@@ -1,17 +1,25 @@
-# CLOUD XXX Terraform Module Guide for AI Agents
+# AWS Redshift Terraform Module Guide for AI Agents
 
-What the goal of this module is.
+Provisions an Amazon Redshift data warehouse — either a Redshift Serverless namespace/workgroup or a
+provisioned cluster — along with user management, IAM Identity Center integration, datashares,
+snapshotting, backups, and monitoring. Supports creating a new empty database or restoring from a
+snapshot, switching between serverless and provisioned, and includes a Lambda that reports which
+deployment model is most cost effective.
 
 ## Components
 
-### Component 1
-- Requirement
-- Requirement
+### Redshift Compute
+- Redshift Serverless namespace and workgroup, or provisioned cluster, selected by configuration
+- New empty database or restore from snapshot
 
-### Component 2
-- Requirement
-- Requirement
+### Access and Sharing
+- Database user management and IAM Identity Center integration
+- Datashares for cross-account and cross-cluster sharing
 
+### Resilience and Operations
+- Snapshot schedules and backup retention driven by `environment_type`
+- CloudWatch monitoring and alarms
+- Cost-advisor Lambda comparing serverless vs provisioned cost
 
 ## Terraform Module Guide
 

@@ -20,7 +20,7 @@ module "cicd_role" {
 }
 
 module "deployer" {
-  source = "github.com/kbrockhoff/terraform-aws-xxx//modules/deployer"
+  source = "github.com/kbrockhoff/terraform-aws-redshift//modules/deployer"
 
   name_prefix   = "prod-usw2" # same prefix the pipeline uses for the parent module
   iam_role_name = module.cicd_role.role_name

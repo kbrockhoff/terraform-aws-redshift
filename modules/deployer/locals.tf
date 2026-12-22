@@ -1,7 +1,7 @@
 locals {
   # Short name of the parent module (repository name without the "terraform-aws-" prefix),
   # used to make deployer policy names unique per module, e.g. "vpc" or "s3backend"
-  module_short_name = "xxx"
+  module_short_name = "redshift"
 
   policy_name_prefix = "${var.name_prefix}-${local.module_short_name}-deployer"
 
