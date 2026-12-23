@@ -1,3 +1,7 @@
+//go:build integration
+
+// Apply tests: billable, run only with -tags integration (make test-apply).
+
 package test
 
 import (

@@ -80,6 +80,21 @@ variable "database_config" {
   default = {}
 }
 
+variable "s3tables_config" {
+  type    = any
+  default = {}
+}
+
+variable "catalog_config" {
+  type    = any
+  default = {}
+}
+
+variable "endpoint_access" {
+  type    = any
+  default = {}
+}
+
 variable "sql_execution_config" {
   type    = any
   default = {}
@@ -115,6 +130,9 @@ module "main" {
   idc_config             = var.idc_config
   database_config        = var.database_config
   sql_execution_config   = var.sql_execution_config
+  s3tables_config        = var.s3tables_config
+  catalog_config         = var.catalog_config
+  endpoint_access        = var.endpoint_access
   admin_password         = var.admin_password
   admin_password_version = var.admin_password_version
 }

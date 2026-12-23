@@ -85,28 +85,26 @@ test-functions: ## Run Lambda function unit tests (pytest, no AWS session needed
 	done
 	@echo "$(GREEN)✓ Lambda unit tests passed$(RESET)"
 
-test: check-aws test-functions ## Run all tests (Lambda unit tests, then Terratest)
-	@echo "$(CYAN)Running tests...$(RESET)"
+test: check-aws test-functions ## Run all non-billable tests: Lambda unit tests and plan-only Terratest (creates nothing)
+	@echo "$(CYAN)Running plan-only Terratest cases...$(RESET)"
 	@cd test && go mod tidy
-	@cd test && go test -v -timeout 180m -parallel 4
-	@echo "$(GREEN)✓ All tests passed$(RESET)"
+	@cd test && go test -v -timeout 45m -parallel 8
+	@echo "$(GREEN)✓ All tests passed (no resources created)$(RESET)"
 
-test-plan: check-aws ## Run plan-only Terratest cases (read-only AWS calls, creates nothing)
-	@echo "$(CYAN)Running plan-only tests...$(RESET)"
-	@cd test && go test -v -timeout 30m -run 'TestEnabledFalseCreatesNothing|TestUsageLimitBreachActionByEnvironment|TestValidationFailures'
-	@echo "$(GREEN)✓ Plan-only tests passed$(RESET)"
+test-plan: test ## Alias for test
 
-test-defaults: check-aws ## Run only defaults example test
-	@echo "$(CYAN)Running defaults test...$(RESET)"
-	@cd test && go test -v -timeout 60m -run TestTerraformDefaultsExample
-	@echo "$(GREEN)✓ Defaults test passed$(RESET)"
+test-apply: check-aws ## BILLABLE: run every apply/destroy Terratest case (-tags integration, up to 3 hours)
+	@echo "$(YELLOW)⚠ Creates real AWS resources and incurs costs$(RESET)"
+	@cd test && go test -v -tags integration -timeout 180m -parallel 4 -run '$(or $(RUN),.)'
+	@echo "$(GREEN)✓ Apply tests passed$(RESET)"
 
-test-complete: check-aws ## Run only complete example test
-	@echo "$(CYAN)Running complete test...$(RESET)"
-	@cd test && go test -v -timeout 180m -run TestTerraformCompleteExample
-	@echo "$(GREEN)✓ Complete test passed$(RESET)"
+test-defaults: check-aws ## BILLABLE: apply/destroy the defaults example
+	@$(MAKE) test-apply RUN=TestTerraformDefaultsExample
 
-test-enabled-false: check-aws ## Run only enabled=false test
+test-complete: check-aws ## BILLABLE: apply/destroy the complete example, including restore
+	@$(MAKE) test-apply RUN=TestTerraformCompleteExample
+
+test-enabled-false: check-aws ## Run only the enabled=false plan test
 	@echo "$(CYAN)Running enabled=false test...$(RESET)"
 	@cd test && go test -v -timeout 15m -run TestEnabledFalse
 	@echo "$(GREEN)✓ Enabled=false test passed$(RESET)"
