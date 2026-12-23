@@ -97,6 +97,12 @@ func TestValidationFailures(t *testing.T) {
 			}},
 			want: "exactly one of snapshot_name, snapshot_arn or recovery_point_id",
 		},
+		"RestoreKeyAlias": {
+			vars: map[string]interface{}{"backup_config": map[string]interface{}{
+				"restore_from": map[string]interface{}{"snapshot_name": "a", "kms_key_arn": "alias/source"},
+			}},
+			want: "must be a KMS key ARN",
+		},
 		"DataApiWithSuppliedPassword": {
 			// The SQL executor (and this check) exists only when database objects are declared
 			vars: map[string]interface{}{

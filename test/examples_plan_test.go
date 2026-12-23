@@ -273,3 +273,30 @@ func TestCatalogRegistrationPlanned(t *testing.T) {
 	})
 	mustPlan(t, plan, "module.main.aws_lambda_invocation.warehouse_ops[0]")
 }
+
+// Restoring a snapshot encrypted with another key grants the warehouse-ops role that key,
+// through Redshift only (beads awsrs-m09.4).
+func TestRestoreSourceKeyGranted(t *testing.T) {
+	t.Parallel()
+	const sourceKey = "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+	plan := planExample(t, planFixture, map[string]interface{}{
+		"name_prefix":      generateTestNamePrefix("prst"),
+		"environment_type": "Ephemeral",
+		"backup_config": map[string]interface{}{
+			"restore_from": map[string]interface{}{"snapshot_name": "source-seed", "kms_key_arn": sourceKey},
+		},
+	})
+	policy, _ := mustPlan(t, plan, "module.main.aws_iam_role_policy.restore_source_key[0]")["policy"].(string)
+	require.NotEmpty(t, policy, "grant known at plan time")
+	assert.Contains(t, policy, `"Sid":"RestoreSourceKey"`)
+	assert.Contains(t, policy, sourceKey)
+	assert.Contains(t, policy, "redshift-serverless.us-east-1.amazonaws.com")
+
+	// Without a source key there is no grant
+	plan = planExample(t, planFixture, map[string]interface{}{
+		"name_prefix":      generateTestNamePrefix("prst"),
+		"environment_type": "Ephemeral",
+		"backup_config":    map[string]interface{}{"restore_from": map[string]interface{}{"snapshot_name": "source-seed"}},
+	})
+	assert.Nil(t, findPlanned(plan, "module.main.aws_iam_role_policy.restore_source_key[0]"))
+}

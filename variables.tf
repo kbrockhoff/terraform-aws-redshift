@@ -521,7 +521,7 @@ variable "workload_role_config" {
 variable "backup_config" {
   description = <<-EOT
     Backup and recovery. Null attributes use the environment default.
-    restore_from: used only when the warehouse is created; later changes are ignored.
+    restore_from: used only when the warehouse is created; later changes are ignored. Set kms_key_arn to the key that encrypts the snapshot or recovery point when it is not this module's key (any snapshot from another deployment); the restore needs to use it.
     schedules: snapshot schedules (cron in the six-field AWS format, at least one hour apart; retention_days -1 keeps forever).
     final_snapshot / final_snapshot_retention_days: snapshot taken before the namespace is destroyed or replaced.
     deletion_protection: while true, destroying or replacing the namespace fails. On by default in Production.
@@ -532,6 +532,7 @@ variable "backup_config" {
       snapshot_arn      = optional(string)
       recovery_point_id = optional(string)
       owner_account     = optional(string)
+      kms_key_arn       = optional(string)
     }))
     schedules = optional(list(object({
       label          = string
@@ -555,6 +556,11 @@ variable "backup_config" {
       try(var.backup_config.restore_from.recovery_point_id, null),
     ])) == 1
     error_message = "backup_config.restore_from needs exactly one of snapshot_name, snapshot_arn or recovery_point_id."
+  }
+
+  validation {
+    condition     = try(var.backup_config.restore_from.kms_key_arn, null) == null || can(regex("^arn:[^:]+:kms:[^:]+:[0-9]{12}:key/[A-Za-z0-9-]+$", try(var.backup_config.restore_from.kms_key_arn, "")))
+    error_message = "backup_config.restore_from.kms_key_arn must be a KMS key ARN (not an alias)."
   }
 
   validation {

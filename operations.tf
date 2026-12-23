@@ -88,6 +88,7 @@ resource "aws_lambda_invocation" "warehouse_ops" {
   depends_on = [
     aws_redshiftserverless_workgroup.this,
     aws_iam_role_policy.warehouse_ops,
+    aws_iam_role_policy.restore_source_key,
     aws_iam_role_policy.snapshot_scheduler,
     aws_redshiftserverless_endpoint_access.this,
     aws_redshiftserverless_custom_domain_association.this,

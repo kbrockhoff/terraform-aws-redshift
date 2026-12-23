@@ -363,3 +363,29 @@ resource "aws_iam_role_policy" "snapshot_scheduler" {
   role   = aws_iam_role.snapshot_scheduler[0].id
   policy = data.aws_iam_policy_document.snapshot_scheduler[0].json
 }
+
+# Restoring a snapshot encrypted with another key (from another deployment, a provisioned cluster
+# or another account) needs that key, used only through Redshift. A separate policy built from
+# inputs alone, so the grant is visible at plan time.
+data "aws_iam_policy_document" "restore_source_key" {
+  count = local.create_warehouse_ops && try(var.backup_config.restore_from.kms_key_arn, null) != null ? 1 : 0
+
+  statement {
+    sid       = "RestoreSourceKey"
+    actions   = ["kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey*", "kms:ReEncrypt*"]
+    resources = [var.backup_config.restore_from.kms_key_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["redshift-serverless.${local.region}.${local.dns_suffix}", "redshift.${local.region}.${local.dns_suffix}"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "restore_source_key" {
+  count = length(data.aws_iam_policy_document.restore_source_key)
+
+  name   = "restore-source-key"
+  role   = aws_iam_role.warehouse_ops[0].id
+  policy = data.aws_iam_policy_document.restore_source_key[0].json
+}
