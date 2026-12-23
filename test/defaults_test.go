@@ -21,10 +21,10 @@ func TestTerraformDefaultsExample(t *testing.T) {
 	t.Parallel()
 	cfg := awsConfig(t)
 	ctx := context.Background()
-	opts := copiedOptions(t, "examples/defaults", map[string]interface{}{
+	opts := copiedOptions(t, "examples/defaults", asDeployer(map[string]interface{}{
 		"name_prefix": generateTestNamePrefix("def"),
 		"tags":        map[string]string{"Example": "defaults", "TestRun": t.Name()},
-	})
+	}))
 
 	var ci connectionInfo
 	defer func() {
@@ -40,6 +40,8 @@ func TestTerraformDefaultsExample(t *testing.T) {
 	terraform.InitAndApply(t, opts)
 	ci = readConnectionInfo(t, opts)
 
+	// The usage limit, created last, leaves the workgroup MODIFYING for about a minute
+	waitWorkgroupAvailable(t, cfg, ci.WorkgroupName, 15*time.Minute-time.Since(started))
 	rs := redshiftserverless.NewFromConfig(cfg)
 	wg, err := rs.GetWorkgroup(ctx, &redshiftserverless.GetWorkgroupInput{WorkgroupName: aws.String(ci.WorkgroupName)})
 	require.NoError(t, err)
@@ -122,6 +124,7 @@ func TestQueryTimeoutCancelsLongQuery(t *testing.T) {
 	terraform.InitAndApply(t, opts)
 	ci := readConnectionInfo(t, opts)
 	secret := aws.ToString(ci.AdminSecretArn)
+	waitWorkgroupAvailable(t, cfg, ci.WorkgroupName, 10*time.Minute)
 
 	// 2^20 rows, then a self cross join of about 10^12 rows runs on the compute nodes
 	setup := []string{"create table qto_rows (x int)", "insert into qto_rows values (1)"}

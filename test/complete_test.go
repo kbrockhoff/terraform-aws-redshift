@@ -2,6 +2,7 @@ package test
 
 import (
 	"context"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,12 +29,17 @@ func TestTerraformCompleteExample(t *testing.T) {
 	prefix := generateTestNamePrefix("comp")
 	renamed := prefix + "-renamed"
 
-	opts := copiedOptions(t, "examples/complete", map[string]interface{}{
+	vars := asDeployer(map[string]interface{}{
 		"name_prefix":         prefix,
 		"environment_type":    "Production",
 		"deletion_protection": true,
 		"tags":                map[string]string{"Example": "complete", "TestRun": t.Name()},
 	})
+	// A deployer role's Route 53 access is scoped to one zone, so it is created in advance
+	if zone := os.Getenv("TEST_DNS_ZONE_ID"); zone != "" {
+		vars["dns_zone_id"] = zone
+	}
+	opts := copiedOptions(t, "examples/complete", vars)
 	failing := expectingFailure(opts)
 
 	var keyArn string
@@ -135,11 +141,11 @@ func TestTerraformCompleteExample(t *testing.T) {
 	_, err = kc.EnableKey(ctx, &kms.EnableKeyInput{KeyId: aws.String(keyArn)})
 	require.NoError(t, err)
 
-	restored := copiedOptions(t, planFixture, map[string]interface{}{
+	restored := copiedOptions(t, planFixture, asDeployer(map[string]interface{}{
 		"name_prefix":      generateTestNamePrefix("rst"),
 		"environment_type": "Ephemeral",
 		"backup_config":    map[string]interface{}{"restore_from": map[string]interface{}{"snapshot_name": snaps[0]}},
-	})
+	}))
 	defer terraform.Destroy(t, restored)
 	terraform.InitAndApply(t, restored)
 	rci := readConnectionInfo(t, restored)

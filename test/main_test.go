@@ -1,6 +1,7 @@
 package test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -89,8 +90,13 @@ func getBaseTerraformOptions(terraformDir string) *terraform.Options {
 }
 
 // generateTestNamePrefix generates a unique test name prefix with consistent length
+// TEST_NAME_SUFFIX replaces the random part, so a deployer role can be scoped to the names
+// in advance (see test/fixtures/deployer-role).
 func generateTestNamePrefix(prefix string) string {
 	randomId := strings.ToLower(random.UniqueId())
+	if suffix := os.Getenv("TEST_NAME_SUFFIX"); suffix != "" {
+		randomId = strings.ToLower(suffix)
+	}
 	if len(randomId) > RandomIDLength {
 		randomId = randomId[:RandomIDLength]
 	} else {

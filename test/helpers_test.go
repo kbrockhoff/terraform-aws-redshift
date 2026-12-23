@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -40,6 +41,16 @@ func copiedOptions(t *testing.T, folder string, vars map[string]interface{}) *te
 	opts := getBaseTerraformOptions(dir)
 	opts.Vars = vars
 	return opts
+}
+
+// asDeployer makes the example's module providers assume TEST_DEPLOYER_ROLE_ARN when it is set,
+// proving the modules/deployer policies sufficient (spec Security Validation). Fixtures and the
+// test's own SDK calls keep the caller's credentials.
+func asDeployer(vars map[string]interface{}) map[string]interface{} {
+	if arn := os.Getenv("TEST_DEPLOYER_ROLE_ARN"); arn != "" {
+		vars["deployer_role_arn"] = arn
+	}
+	return vars
 }
 
 // expectingFailure drops retries so an expected error is reported at once.
@@ -97,6 +108,47 @@ type sqlResult struct {
 	Rows   [][]string
 }
 
+// transientSubmitErrors clear on their own shortly after an apply: the first call to a workgroup
+// encrypted with a customer managed key creates the Data API's KMS grant, which takes a few
+// seconds to propagate ("The KMS key associated with your cluster is not accessible"), and a
+// usage limit created at the end of the apply leaves the workgroup MODIFYING for about a minute
+// ("Redshift endpoint is not available"). The SQL executor Lambda retries the same way.
+var transientSubmitErrors = []string{"AccessDeniedException", "endpoint is not available"}
+
+// submitWithGrantRetry retries a Data API submission while it fails with a transient error.
+func submitWithGrantRetry(t *testing.T, submit func() (*string, error)) (*string, error) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Minute)
+	for {
+		id, err := submit()
+		if err == nil || !isTransientSubmitError(err) || time.Now().After(deadline) {
+			return id, err
+		}
+		t.Logf("Data API submission failed with a transient error, retrying: %v", err)
+		time.Sleep(10 * time.Second)
+	}
+}
+
+func isTransientSubmitError(err error) bool {
+	for _, s := range transientSubmitErrors {
+		if strings.Contains(err.Error(), s) {
+			return true
+		}
+	}
+	return false
+}
+
+// waitWorkgroupAvailable waits for the workgroup to leave MODIFYING after an apply.
+func waitWorkgroupAvailable(t *testing.T, cfg aws.Config, workgroup string, timeout time.Duration) {
+	t.Helper()
+	rs := redshiftserverless.NewFromConfig(cfg)
+	eventually(t, timeout, 15*time.Second, "workgroup "+workgroup+" AVAILABLE", func() bool {
+		out, err := rs.GetWorkgroup(context.Background(), &redshiftserverless.GetWorkgroupInput{WorkgroupName: aws.String(workgroup)})
+		require.NoError(t, err)
+		return out.Workgroup.Status == "AVAILABLE"
+	})
+}
+
 // runSQL runs statements through the Data API in one session. With secretArn empty it
 // authenticates as the caller's IAM identity.
 func runSQL(t *testing.T, cfg aws.Config, ci connectionInfo, secretArn string, sqls ...string) sqlResult {
@@ -109,17 +161,29 @@ func runSQL(t *testing.T, cfg aws.Config, ci connectionInfo, secretArn string, s
 		if secretArn != "" {
 			in.SecretArn = aws.String(secretArn)
 		}
-		out, err := client.ExecuteStatement(ctx, in)
+		out, err := submitWithGrantRetry(t, func() (*string, error) {
+			o, err := client.ExecuteStatement(ctx, in)
+			if err != nil {
+				return nil, err
+			}
+			return o.Id, nil
+		})
 		require.NoError(t, err)
-		id = out.Id
+		id = out
 	} else {
 		in := &redshiftdata.BatchExecuteStatementInput{WorkgroupName: aws.String(ci.WorkgroupName), Database: aws.String(ci.DatabaseName), Sqls: sqls}
 		if secretArn != "" {
 			in.SecretArn = aws.String(secretArn)
 		}
-		out, err := client.BatchExecuteStatement(ctx, in)
+		out, err := submitWithGrantRetry(t, func() (*string, error) {
+			o, err := client.BatchExecuteStatement(ctx, in)
+			if err != nil {
+				return nil, err
+			}
+			return o.Id, nil
+		})
 		require.NoError(t, err)
-		id = out.Id
+		id = out
 	}
 
 	var desc *redshiftdata.DescribeStatementOutput
