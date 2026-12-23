@@ -18,7 +18,7 @@ Removed sections: none
 Templates and commands reviewed:
 - ✅ .specify/templates/*.md, .claude/commands/iac.*.md — no change needed
 - ✅ specs/001-serverless-warehouse/spec.md — FR-014 records the opt-out; FR-029 already matches
-- ⚠ AGENTS.md — NetworkTags lookup exception (carried over; task T050)
+- ✅ AGENTS.md — NetworkTags lookup exception documented (task T053)
 
 Deferred TODOs: none
 -->
