@@ -46,3 +46,50 @@ variable "account_id" {
     error_message = "The account_id value must be a 12 digit AWS account ID."
   }
 }
+
+# ----
+# Parent module settings mirrored so the policies can name exact resources and gate optional
+# features. Use the same values the pipeline passes to the parent module.
+# ----
+
+variable "name" {
+  description = "Mirror of the parent's name: namespace, workgroup, role and function names are <name_prefix>-<name>, or <name_prefix> when null."
+  type        = string
+  default     = null
+}
+
+variable "workload_role_policy_arns" {
+  description = "Mirror of the parent's workload_role_config.policy_arns: the only managed policies the pipeline may attach to the workload role."
+  type        = list(string)
+  default     = []
+}
+
+variable "workload_role_permissions_boundary" {
+  description = "Mirror of the parent's workload_role_config.permissions_boundary: the only boundary the pipeline may set on the workload role."
+  type        = string
+  default     = null
+}
+
+variable "workload_role_additional_role_arns" {
+  description = "Mirror of the parent's workload_role_config.additional_role_arns: extra roles the pipeline may pass to the namespace."
+  type        = list(string)
+  default     = []
+}
+
+variable "stable_dns_zone_id" {
+  description = "Mirror of the parent's stable_dns_config.zone_id when stable DNS is enabled; empty grants no Route 53 access."
+  type        = string
+  default     = ""
+}
+
+variable "idc_enabled" {
+  description = "Mirror of the parent's idc_config.enabled: grants the IAM Identity Center application permissions."
+  type        = bool
+  default     = false
+}
+
+variable "s3tables_enabled" {
+  description = "Mirror of the parent's s3tables_config.enabled: grants the Glue resource link and Lake Formation permissions."
+  type        = bool
+  default     = false
+}
