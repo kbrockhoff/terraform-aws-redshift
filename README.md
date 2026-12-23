@@ -142,7 +142,9 @@ The module adds no other rules; manage them with the security groups in your net
 On destroy or replacement, the warehouse operations Lambda takes a final snapshot named
 `<namespace>-final-<yyyymmddhhmmss>` when `backup_config.final_snapshot` is true, kept for
 `final_snapshot_retention_days`. With `deletion_protection` on, destroy and replacement fail with
-`DeletionProtected`; set it to false and apply before destroying. Destroy also schedules the
+`DeletionProtected` before anything is removed: a protection guard that depends on every other
+module resource is destroyed first, and it refuses. Set protection to false and apply before
+destroying. Destroy also schedules the
 module's KMS key for deletion: cancel that deletion if you may restore the final snapshot later.
 
 ## SQL Execution and the `module_admin` Bootstrap
@@ -262,6 +264,7 @@ This eliminates the need to manage different subnet IDs variable values for each
 | [aws_lakeformation_permissions.s3tables_target_database](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
 | [aws_lambda_function.sql_executor](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_function) | resource |
 | [aws_lambda_function.warehouse_ops](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_function) | resource |
+| [aws_lambda_invocation.protection_guard](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_invocation) | resource |
 | [aws_lambda_invocation.sql_reconcile](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_invocation) | resource |
 | [aws_lambda_invocation.warehouse_ops](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_invocation) | resource |
 | [aws_redshift_authentication_profile.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/redshift_authentication_profile) | resource |

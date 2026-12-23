@@ -193,6 +193,22 @@ def test_delete_refuses_when_protected(clients):
         handler.handle(event("delete", base_input(deletion_protection=True)), rs, redshift)
 
 
+def guard_input(protected):
+    return {"guard": True, "namespace_name": NS, "workgroup_name": WG, "deletion_protection": protected}
+
+
+def test_guard_refuses_delete_when_protected_without_aws_calls(clients):
+    rs, _, redshift, _ = clients  # the Stubbers fail on any AWS call
+    with pytest.raises(handler.DeletionProtected, match="deletion_protection = false"):
+        handler.handle(event("delete", guard_input(True)), rs, redshift)
+
+
+@pytest.mark.parametrize("action,protected", [("delete", False), ("create", True), ("update", True)])
+def test_guard_passes_otherwise_without_aws_calls(clients, action, protected):
+    rs, _, redshift, _ = clients
+    assert handler.handle(event(action, guard_input(protected)), rs, redshift) == {"guard": "passed"}
+
+
 def test_delete_takes_final_snapshot_then_removes_schedules(clients):
     rs, rs_stub, redshift, _ = clients
     expect_settled(rs_stub)

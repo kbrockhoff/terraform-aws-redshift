@@ -300,3 +300,32 @@ func TestRestoreSourceKeyGranted(t *testing.T) {
 	})
 	assert.Nil(t, findPlanned(plan, "module.main.aws_iam_role_policy.restore_source_key[0]"))
 }
+
+// The protection guard depends on every other module resource, so Terraform destroys it first and
+// a refused destroy removes nothing (beads awsrs-m09.5). A new resource must be added to its
+// depends_on, or referenced by its input, or this test fails.
+func TestProtectionGuardCoversEveryResource(t *testing.T) {
+	t.Parallel()
+	plan := planExample(t, "examples/complete", map[string]interface{}{
+		"name_prefix": generateTestNamePrefix("pgrd"),
+	})
+	mustPlan(t, plan, "module.main.aws_lambda_invocation.protection_guard[0]")
+
+	guard := moduleResourceConfig(t, plan, "aws_lambda_invocation.protection_guard")
+	covered := map[string]bool{
+		// referenced by the guard's function_name and input
+		"aws_lambda_function.warehouse_ops":      true,
+		"aws_redshiftserverless_namespace.this":  true,
+		"aws_redshiftserverless_workgroup.this":  true,
+		"aws_lambda_invocation.protection_guard": true,
+	}
+	for _, d := range guard.DependsOn {
+		covered[d] = true
+	}
+	call := plan.RawPlan.Config.RootModule.ModuleCalls["main"]
+	for _, r := range call.Module.Resources {
+		if r.Mode == tfjson.ManagedResourceMode {
+			assert.True(t, covered[r.Address], "%s is not in protection_guard's depends_on", r.Address)
+		}
+	}
+}

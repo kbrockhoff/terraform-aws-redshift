@@ -97,6 +97,10 @@ workgroup operation, in apply or destroy order.
   password management; then reconciles schedules and catalog registration.
 - **update**: reconciles schedules (create, update, delete by label) and catalog registration.
   A changed `restore_from` is logged and ignored.
+- **guard** (input `guard = true`, a second invocation named `protection_guard`): does nothing
+  on create and update, and on delete raises `DeletionProtected` when protection is on. It
+  depends on every other module resource, so Terraform destroys it first and a refused destroy
+  or replacement removes nothing. It makes no AWS calls.
 - **delete**: raises `DeletionProtected` when protection is on; otherwise takes the final
   snapshot `<namespace>-final-<yyyymmddhhmmss>`, waits for it, then deletes the schedules and
   deregisters the catalog.

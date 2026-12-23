@@ -115,15 +115,19 @@ func TestTerraformCompleteExample(t *testing.T) {
 	require.Equal(t, "FINISHED", res.Status, res.Error)
 	assert.Equal(t, "10", strings.TrimSpace(res.Rows[0][0]), "declared connection limit restored")
 
-	// Under deletion protection, renaming and destroying both fail
+	// Under deletion protection, renaming and destroying both fail before anything is removed
+	// (the protection guard is destroyed first, beads awsrs-m09.5)
+	protectedState := terraform.RunTerraformCommand(t, opts, "state", "list")
 	failing.Vars["name"] = "renamed"
 	_, err = terraform.ApplyE(t, failing)
 	require.Error(t, err)
 	assert.Contains(t, normalize(err.Error()), "DeletionProtected")
+	assert.Equal(t, protectedState, terraform.RunTerraformCommand(t, opts, "state", "list"), "refused rename removed nothing")
 	delete(failing.Vars, "name")
 	_, err = terraform.DestroyE(t, failing)
 	require.Error(t, err)
 	assert.Contains(t, normalize(err.Error()), "DeletionProtected")
+	assert.Equal(t, protectedState, terraform.RunTerraformCommand(t, opts, "state", "list"), "refused destroy removed nothing")
 
 	// Without protection, a rename takes a final snapshot of the old namespace first
 	opts.Vars["deletion_protection"] = false

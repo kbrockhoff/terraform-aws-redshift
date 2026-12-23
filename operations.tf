@@ -101,3 +101,74 @@ resource "aws_lambda_invocation" "warehouse_ops" {
     replace_triggered_by = [aws_redshiftserverless_namespace.this[0].namespace_id]
   }
 }
+
+# Deletion protection guard. It depends on every other resource in the module, so Terraform
+# creates it last and destroys it first: a destroy or namespace replacement under protection fails
+# here, before anything else is removed (beads awsrs-m09.5). Create and update do nothing.
+resource "aws_lambda_invocation" "protection_guard" {
+  count = local.create_warehouse_ops ? 1 : 0
+
+  function_name   = aws_lambda_function.warehouse_ops[0].function_name
+  lifecycle_scope = "CRUD"
+
+  input = jsonencode({
+    guard               = true
+    namespace_name      = aws_redshiftserverless_namespace.this[0].namespace_name
+    workgroup_name      = aws_redshiftserverless_workgroup.this[0].workgroup_name
+    deletion_protection = local.deletion_protection
+  })
+
+  depends_on = [
+    aws_cloudwatch_event_rule.platform_events,
+    aws_cloudwatch_event_target.platform_events,
+    aws_cloudwatch_log_group.audit,
+    aws_cloudwatch_log_group.sql_executor,
+    aws_cloudwatch_log_group.warehouse_ops,
+    aws_cloudwatch_metric_alarm.compute_capacity,
+    aws_cloudwatch_metric_alarm.data_storage,
+    aws_cloudwatch_metric_alarm.lambda_errors,
+    aws_cloudwatch_metric_alarm.queries_failed,
+    aws_cloudwatch_metric_alarm.queries_queued,
+    aws_cloudwatch_metric_alarm.usage_limit,
+    aws_glue_catalog_database.s3tables_link,
+    aws_iam_role.idc,
+    aws_iam_role.snapshot_scheduler,
+    aws_iam_role.sql_executor,
+    aws_iam_role.warehouse_ops,
+    aws_iam_role.workload,
+    aws_iam_role_policy.idc,
+    aws_iam_role_policy.restore_source_key,
+    aws_iam_role_policy.s3tables_read,
+    aws_iam_role_policy.snapshot_scheduler,
+    aws_iam_role_policy.sql_executor,
+    aws_iam_role_policy.warehouse_ops,
+    aws_iam_role_policy.workload_inline,
+    aws_iam_role_policy_attachment.workload,
+    aws_kms_alias.main,
+    aws_kms_key.main,
+    aws_lakeformation_permissions.s3tables_link,
+    aws_lakeformation_permissions.s3tables_tables,
+    aws_lakeformation_permissions.s3tables_target_database,
+    aws_lambda_function.sql_executor,
+    aws_lambda_invocation.sql_reconcile,
+    aws_lambda_invocation.warehouse_ops,
+    aws_redshift_authentication_profile.this,
+    aws_redshift_data_share_authorization.this,
+    aws_redshift_data_share_consumer_association.this,
+    aws_redshift_idc_application.this,
+    aws_redshiftserverless_custom_domain_association.this,
+    aws_redshiftserverless_endpoint_access.this,
+    aws_redshiftserverless_snapshot.manual,
+    aws_redshiftserverless_usage_limit.this,
+    aws_route53_record.stable,
+    aws_sns_topic.alarms,
+    aws_sns_topic_policy.alarms,
+    aws_vpc_security_group_egress_rule.s3tables_https,
+  ]
+
+  lifecycle {
+    # A namespace replacement destroys the guard first, so the check also runs before the
+    # replacement removes anything
+    replace_triggered_by = [aws_redshiftserverless_namespace.this[0].namespace_id]
+  }
+}

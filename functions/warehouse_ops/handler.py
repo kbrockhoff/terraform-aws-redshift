@@ -365,6 +365,13 @@ def take_final_snapshot(rs, inp, now=None, sleep=time.sleep, clock=time.monotoni
 # ----
 
 
+def _refuse_protected(namespace):
+    raise DeletionProtected(
+        f"DeletionProtected: namespace {namespace} is protected. Set "
+        "backup_config.deletion_protection = false and apply before destroying or replacing it."
+    )
+
+
 def handle(event, rs, redshift, now=None, sleep=time.sleep, clock=time.monotonic):
     tf = event.get("tf") or {}
     action = tf.get("action", "create")
@@ -373,13 +380,16 @@ def handle(event, rs, redshift, now=None, sleep=time.sleep, clock=time.monotonic
     namespace = inp["namespace_name"]
     _log("start", action=action, namespace=namespace)
 
+    if inp.get("guard"):
+        # The protection guard is destroyed before every other module resource; it only checks
+        if action == "delete" and inp.get("deletion_protection"):
+            _refuse_protected(namespace)
+        return {"guard": "passed"}
+
     if action == "delete":
         # On delete Terraform sends the last applied input
         if inp.get("deletion_protection"):
-            raise DeletionProtected(
-                f"DeletionProtected: namespace {namespace} is protected. Set "
-                "backup_config.deletion_protection = false and apply before destroying or replacing it."
-            )
+            _refuse_protected(namespace)
         _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
         snapshot = take_final_snapshot(rs, inp, now, sleep, clock) if inp.get("final_snapshot") else None
         for sched in inp.get("schedules") or []:
