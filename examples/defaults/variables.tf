@@ -7,3 +7,9 @@ variable "name_prefix" {
     error_message = "The name_prefix value must be between 2 and 24 characters."
   }
 }
+
+variable "tags" {
+  description = "Tags to apply to all resources."
+  type        = map(string)
+  default     = {}
+}

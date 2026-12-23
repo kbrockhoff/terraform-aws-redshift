@@ -7,7 +7,7 @@ tags = {
 data_tags = {
   "DataClassification" = "Confidential"
 }
-environment_type = "None"
+environment_type = "UAT"
 cost_estimation_config = {
   enabled = true
 }

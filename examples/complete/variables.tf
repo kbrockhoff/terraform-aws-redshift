@@ -130,3 +130,76 @@ variable "alarms_config" {
     error_message = "sns_topic_arn must be empty when create_sns_topic is true, or provided when create_sns_topic is false."
   }
 }
+
+variable "name" {
+  description = "Optional name appended to name_prefix for the warehouse"
+  type        = string
+  default     = null
+}
+
+variable "deletion_protection" {
+  description = "Block destroy of the warehouse. Set to false before destroying the example."
+  type        = bool
+  default     = false
+}
+
+variable "stable_dns_enabled" {
+  description = "Create the stable DNS name"
+  type        = bool
+  default     = true
+}
+
+variable "dns_zone_id" {
+  description = "Existing hosted zone for the stable name. When null, the example creates a private zone in the warehouse VPC."
+  type        = string
+  default     = null
+}
+
+variable "s3tables_enabled" {
+  description = "Create S3 Tables fixtures and grant read-only access to them"
+  type        = bool
+  default     = true
+}
+
+variable "catalog_enabled" {
+  description = "Register the namespace with the AWS Glue Data Catalog"
+  type        = bool
+  default     = true
+}
+
+variable "catalog_consumer_account_id" {
+  description = "Account to register the namespace with (null registers with the warehouse account)"
+  type        = string
+  default     = null
+}
+
+variable "datashare_consumer_account_id" {
+  description = "Account to authorize as a consumer of the produced datashare (null creates the share without consumers)"
+  type        = string
+  default     = null
+}
+
+variable "idc_instance_arn" {
+  description = "IAM Identity Center instance ARN. Null leaves Identity Center integration off."
+  type        = string
+  default     = null
+}
+
+variable "idc_group_role_mappings" {
+  description = "Identity Center group name => database roles"
+  type        = map(list(string))
+  default     = {}
+}
+
+variable "additional_database_roles" {
+  description = "Extra database roles to declare, merged with the example's roles"
+  type = map(object({
+    member_of = optional(list(string), [])
+    grants = optional(list(object({
+      privileges  = list(string)
+      object_type = string
+      object_name = string
+    })), [])
+  }))
+  default = {}
+}

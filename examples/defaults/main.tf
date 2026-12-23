@@ -17,8 +17,8 @@ module "main" {
     aws.pricing = aws.pricing
   }
 
-  name_prefix = var.name_prefix
-  tags = {
-    Example = "defaults"
-  }
+  # Subnets and security groups are found through NetworkTags (private / database)
+  name_prefix      = var.name_prefix
+  environment_type = "Development"
+  tags             = var.tags
 }
