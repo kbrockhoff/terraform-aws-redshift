@@ -54,3 +54,11 @@ terraform.rc
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Lambda build artifacts
+.build/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.zip
