@@ -9,11 +9,31 @@ terraform {
   }
 }
 
-provider "aws" {}
+provider "aws" {
+  dynamic "assume_role" {
+    for_each = var.deployer_role_arn == null ? [] : [var.deployer_role_arn]
+    content {
+      role_arn = assume_role.value
+    }
+  }
+}
 
 provider "aws" {
   alias  = "pricing"
   region = "us-east-1"
+
+  dynamic "assume_role" {
+    for_each = var.deployer_role_arn == null ? [] : [var.deployer_role_arn]
+    content {
+      role_arn = assume_role.value
+    }
+  }
+}
+
+# Role carrying the modules/deployer policies; null uses the caller's credentials
+variable "deployer_role_arn" {
+  type    = string
+  default = null
 }
 
 variable "name_prefix" {

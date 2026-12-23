@@ -203,3 +203,13 @@ variable "additional_database_roles" {
   }))
   default = {}
 }
+
+# ----
+# Deployer
+# ----
+
+variable "deployer_role_arn" {
+  description = "Role for the module's AWS providers to assume, such as a CI/CD role carrying the modules/deployer policies. Null uses the caller's credentials."
+  type        = string
+  default     = null
+}

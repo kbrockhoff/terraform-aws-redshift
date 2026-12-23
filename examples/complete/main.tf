@@ -1,12 +1,32 @@
-# Main AWS provider - uses the current region
+# Main AWS provider - uses the current region. Assumes deployer_role_arn when set, as a CI/CD
+# pipeline would.
 provider "aws" {
-  # This is the default provider used for VPC resources
+  dynamic "assume_role" {
+    for_each = var.deployer_role_arn == null ? [] : [var.deployer_role_arn]
+    content {
+      role_arn = assume_role.value
+    }
+  }
 }
 
 # Pricing provider - always uses us-east-1 where the AWS Pricing API is available
 provider "aws" {
   alias  = "pricing"
   region = "us-east-1"
+
+  dynamic "assume_role" {
+    for_each = var.deployer_role_arn == null ? [] : [var.deployer_role_arn]
+    content {
+      role_arn = assume_role.value
+    }
+  }
+}
+
+# Fixtures provider - always the caller's credentials. The example's own fixtures (network
+# lookups, hosted zone, S3 Tables) are not part of the module, so the deployer policies do not
+# cover them.
+provider "aws" {
+  alias = "fixtures"
 }
 
 # ----
@@ -14,6 +34,8 @@ provider "aws" {
 # ----
 
 data "aws_subnets" "private" {
+  provider = aws.fixtures
+
   filter {
     name   = "tag:${var.networktags_name}"
     values = ["private"]
@@ -21,10 +43,14 @@ data "aws_subnets" "private" {
 }
 
 data "aws_subnet" "first" {
+  provider = aws.fixtures
+
   id = sort(data.aws_subnets.private.ids)[0]
 }
 
 data "aws_security_groups" "database" {
+  provider = aws.fixtures
+
   filter {
     name   = "tag:${var.networktags_name}"
     values = ["database"]
@@ -37,7 +63,8 @@ data "aws_security_groups" "database" {
 
 # Private hosted zone for the stable name (skipped when dns_zone_id is supplied)
 resource "aws_route53_zone" "example" {
-  count = local.dns_enabled && var.dns_zone_id == null ? 1 : 0
+  count    = local.dns_enabled && var.dns_zone_id == null ? 1 : 0
+  provider = aws.fixtures
 
   name          = "${var.name_prefix}.redshift.internal"
   comment       = "Stable warehouse name for the complete example"
@@ -53,20 +80,23 @@ resource "aws_route53_zone" "example" {
 # S3 Tables fixtures: a table bucket, a namespace and one Iceberg table. The account must have
 # the S3 Tables integration with AWS analytics services enabled (see README).
 resource "aws_s3tables_table_bucket" "example" {
-  count = local.s3tables_enabled ? 1 : 0
+  count    = local.s3tables_enabled ? 1 : 0
+  provider = aws.fixtures
 
   name = "${var.name_prefix}-tables"
 }
 
 resource "aws_s3tables_namespace" "sales" {
-  count = local.s3tables_enabled ? 1 : 0
+  count    = local.s3tables_enabled ? 1 : 0
+  provider = aws.fixtures
 
   namespace        = "sales"
   table_bucket_arn = aws_s3tables_table_bucket.example[0].arn
 }
 
 resource "aws_s3tables_table" "orders" {
-  count = local.s3tables_enabled ? 1 : 0
+  count    = local.s3tables_enabled ? 1 : 0
+  provider = aws.fixtures
 
   name             = "orders"
   namespace        = aws_s3tables_namespace.sales[0].namespace
