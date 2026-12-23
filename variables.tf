@@ -294,7 +294,8 @@ variable "network_config" {
   description = <<-EOT
     Network placement. When subnet_ids or security_group_ids are empty, the module looks them up by
     the networktags_name tag (subnets tagged subnet_networktag, security groups tagged
-    security_group_networktag), optionally within vpc_id. The module never creates security groups.
+    security_group_networktag), optionally within vpc_id. The module never creates security groups;
+    with s3tables_config enabled it adds an HTTPS (443) egress rule to the looked-up groups.
   EOT
   type = object({
     vpc_id                    = optional(string)

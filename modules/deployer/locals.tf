@@ -8,10 +8,12 @@ locals {
   # Static keys so for_each is known at plan time; one entry per policy document.
   # Split permissions into additional documents (e.g. network, iam) when one would
   # exceed the 6,144 character managed policy size limit.
-  policy_documents = var.enabled ? {
+  policy_documents = var.enabled ? merge({
     main       = data.aws_iam_policy_document.main[0].json
     operations = data.aws_iam_policy_document.operations[0].json
-  } : {}
+    }, var.s3tables_enabled ? {
+    network = data.aws_iam_policy_document.network[0].json
+  } : {}) : {}
 
   attach_to_role = var.enabled && var.iam_role_name != ""
 }

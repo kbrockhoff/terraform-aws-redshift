@@ -7,6 +7,28 @@
 
 locals {
   s3tables_glue_prefix = "arn:${local.partition}:glue:${local.region}:${local.account_id}"
+
+  # Security groups found by NetworkTags that get the HTTPS egress rule below. Supplied
+  # security_group_ids belong to the caller, who adds the rule there.
+  s3tables_egress_security_group_ids = local.s3tables_enabled && local.lookup_security_groups ? toset(local.security_group_ids) : toset([])
+}
+
+# The database security groups have no outbound access by convention. Reading Iceberg tables
+# from S3 Tables needs HTTPS to the Glue, Lake Formation, STS and S3 Tables endpoints, which
+# enhanced VPC routing sends through the VPC, so the module opens 443 on the looked-up groups.
+resource "aws_vpc_security_group_egress_rule" "s3tables_https" {
+  for_each = local.s3tables_egress_security_group_ids
+
+  security_group_id = each.value
+  description       = "HTTPS to AWS endpoints for S3 Tables access from ${local.workgroup_name}"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = "0.0.0.0/0"
+
+  tags = merge(local.common_tags, {
+    Name = "${local.workgroup_name}-s3tables-https"
+  })
 }
 
 resource "aws_glue_catalog_database" "s3tables_link" {

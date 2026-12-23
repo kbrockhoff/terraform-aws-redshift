@@ -103,7 +103,8 @@ Redshift Serverless keeps 24 hours of recovery points every 30 minutes in every 
 
 ## Network Requirements
 
-The module never creates network resources. It places the workgroup in subnets found by
+The module never creates network resources (the one exception is the S3 Tables egress rule
+below). It places the workgroup in subnets found by
 `NetworkTags` (default `private`, at least three subnets in three Availability Zones) and uses
 existing security groups tagged `database`, or the IDs you pass in `network_config`.
 
@@ -114,6 +115,15 @@ The security groups must allow:
 - **Outbound TCP 443** to the Amazon S3 managed prefix list for `COPY`, `UNLOAD`, Spectrum and
   S3 Tables. With enhanced VPC routing on (the default), the VPC also needs an **S3 gateway
   endpoint** (or a NAT route). Without that route, loads hang until the maximum query time.
+- **Outbound TCP 443** to the AWS Glue, AWS Lake Formation, AWS STS and Amazon S3 Tables
+  endpoints when `s3tables_config` is enabled, through a NAT route or interface VPC endpoints.
+  Database security groups have no outbound access by convention, which is wrong once the
+  warehouse fronts Iceberg tables, so **the module adds this rule** (443 to `0.0.0.0/0`) to the
+  security groups it looks up by `NetworkTags`. Security groups you pass in
+  `network_config.security_group_ids` are left alone: add the rule there yourself. Without it, S3
+  Tables queries fail with `AwsClientException ... Connection timeout`.
+
+The module adds no other rules; manage them with the security groups in your network stack.
 
 ## Settings Fixed at Creation
 
@@ -174,6 +184,13 @@ next change. Grants are trusted from the ledger and not checked for drift.
   may show a change until it settles.
 - Log groups that already exist with the same name fail the apply; import or delete them first.
 - Loads without an outbound route to Amazon S3 hang until the maximum query time.
+- Creating or deleting a usage limit puts the workgroup in `MODIFYING` for about a minute after
+  the call returns. The module creates usage limits last and destroys them first, and its Lambda
+  functions wait or retry through that window; your own Data API calls right after an apply may
+  see `Redshift endpoint is not available` and should retry.
+- The first Data API call to a workgroup encrypted with a customer managed key creates the Data
+  API's KMS grant and can fail with `The KMS key associated with your cluster is not accessible`
+  for a few seconds; retry it.
 - Long warehouse operations (restore, snapshot) stop at the Lambda's 15-minute limit with an
   error asking you to run `terraform apply` again; the operation continues in AWS and the next
   apply resumes it.
@@ -255,6 +272,7 @@ This eliminates the need to manage different subnet IDs variable values for each
 | [aws_route53_record.stable](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/route53_record) | resource |
 | [aws_sns_topic.alarms](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sns_topic) | resource |
 | [aws_sns_topic_policy.alarms](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sns_topic_policy) | resource |
+| [aws_vpc_security_group_egress_rule.s3tables_https](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/vpc_security_group_egress_rule) | resource |
 
 ## Inputs
 
@@ -279,7 +297,7 @@ This eliminates the need to manage different subnet IDs variable values for each
 | <a name="input_logging_config"></a> [logging\_config](#input\_logging\_config) | Audit log exports to CloudWatch Logs. retention\_days null uses the environment default. | <pre>object({<br/>    exports        = optional(list(string), ["connectionlog", "userlog", "useractivitylog"])<br/>    retention_days = optional(number)<br/>  })</pre> | `{}` | no |
 | <a name="input_monitoring_config"></a> [monitoring\_config](#input\_monitoring\_config) | Configuration object for optional monitoring | <pre>object({<br/>    enabled = bool<br/>  })</pre> | <pre>{<br/>  "enabled": false<br/>}</pre> | no |
 | <a name="input_name"></a> [name](#input\_name) | Optional name appended to name\_prefix for the namespace and workgroup. When null, both are named name\_prefix. | `string` | `null` | no |
-| <a name="input_network_config"></a> [network\_config](#input\_network\_config) | Network placement. When subnet\_ids or security\_group\_ids are empty, the module looks them up by<br/>the networktags\_name tag (subnets tagged subnet\_networktag, security groups tagged<br/>security\_group\_networktag), optionally within vpc\_id. The module never creates security groups. | <pre>object({<br/>    vpc_id                    = optional(string)<br/>    subnet_ids                = optional(list(string), [])<br/>    subnet_networktag         = optional(string, "private")<br/>    security_group_ids        = optional(list(string), [])<br/>    security_group_networktag = optional(string, "database")<br/>  })</pre> | `{}` | no |
+| <a name="input_network_config"></a> [network\_config](#input\_network\_config) | Network placement. When subnet\_ids or security\_group\_ids are empty, the module looks them up by<br/>the networktags\_name tag (subnets tagged subnet\_networktag, security groups tagged<br/>security\_group\_networktag), optionally within vpc\_id. The module never creates security groups;<br/>with s3tables\_config enabled it adds an HTTPS (443) egress rule to the looked-up groups. | <pre>object({<br/>    vpc_id                    = optional(string)<br/>    subnet_ids                = optional(list(string), [])<br/>    subnet_networktag         = optional(string, "private")<br/>    security_group_ids        = optional(list(string), [])<br/>    security_group_networktag = optional(string, "database")<br/>  })</pre> | `{}` | no |
 | <a name="input_networktags_name"></a> [networktags\_name](#input\_networktags\_name) | Name of the network tags key used for subnet classification | `string` | `"NetworkTags"` | no |
 | <a name="input_s3tables_config"></a> [s3tables\_config](#input\_s3tables\_config) | Optional read-only access to Amazon S3 Tables namespaces through Glue resource links and Lake Formation grants. Off by default. | <pre>object({<br/>    enabled = optional(bool, false)<br/>    namespaces = optional(list(object({<br/>      table_bucket_arn = string<br/>      namespace        = string<br/>      tables           = optional(list(string))<br/>      schema_name      = optional(string)<br/>      grant_to_roles   = optional(list(string), [])<br/>    })), [])<br/>  })</pre> | `{}` | no |
 | <a name="input_serverless_config"></a> [serverless\_config](#input\_serverless\_config) | Serverless workgroup settings. Null attributes use the environment default.<br/>base\_capacity: RPUs (4, or a multiple of 8 from 8 to 1024). Exclusive with price\_performance\_target.<br/>max\_capacity: RPU ceiling (>= base\_capacity, <= 1024).<br/>price\_performance\_target: AI-driven scaling instead of a fixed base capacity (level 1, 25, 50, 75 or 100).<br/>config\_parameters: overrides for the workgroup parameters; the module always sends the full set. | <pre>object({<br/>    base_capacity = optional(number)<br/>    max_capacity  = optional(number)<br/>    price_performance_target = optional(object({<br/>      enabled = bool<br/>      level   = number<br/>    }))<br/>    port                 = optional(number, 5439)<br/>    track_name           = optional(string, "current")<br/>    publicly_accessible  = optional(bool, false)<br/>    enhanced_vpc_routing = optional(bool, true)<br/>    config_parameters    = optional(map(string), {})<br/>  })</pre> | `{}` | no |

@@ -37,6 +37,7 @@ data "aws_iam_policy_document" "main" {
       "ec2:DescribeAvailabilityZones",
       "ec2:DescribeInternetGateways",
       "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeSecurityGroupRules",
       "ec2:DescribeSecurityGroups",
       "ec2:DescribeSubnets",
       "ec2:DescribeVpcEndpoints",
@@ -588,4 +589,40 @@ resource "aws_iam_role_policy_attachment" "this" {
 
   role       = var.iam_role_name
   policy_arn = each.value.arn
+}
+
+# HTTPS egress rule the parent adds to its looked-up database security groups for S3 Tables.
+# A separate document keeps main and operations under the managed policy size limit.
+data "aws_iam_policy_document" "network" {
+  count = var.enabled && var.s3tables_enabled ? 1 : 0
+
+  statement {
+    sid    = "Ec2EgressOnDatabaseGroups"
+    effect = "Allow"
+    actions = [
+      "ec2:AuthorizeSecurityGroupEgress",
+      "ec2:RevokeSecurityGroupEgress",
+      "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+    ]
+    resources = ["${format(local.arn_prefix_regional, "ec2")}:security-group/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/${var.networktags_name}"
+      values   = [var.security_group_networktag]
+    }
+  }
+
+  statement {
+    sid    = "Ec2EgressRules"
+    effect = "Allow"
+    actions = [
+      "ec2:AuthorizeSecurityGroupEgress",
+      "ec2:CreateTags",
+      "ec2:DeleteTags",
+      "ec2:RevokeSecurityGroupEgress",
+      "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+    ]
+    resources = ["${format(local.arn_prefix_regional, "ec2")}:security-group-rule/*"]
+  }
 }

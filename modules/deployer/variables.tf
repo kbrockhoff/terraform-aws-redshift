@@ -93,3 +93,15 @@ variable "s3tables_enabled" {
   type        = bool
   default     = false
 }
+
+variable "networktags_name" {
+  description = "Mirror of the parent's networktags_name: tag key of the looked-up database security groups."
+  type        = string
+  default     = "NetworkTags"
+}
+
+variable "security_group_networktag" {
+  description = "Mirror of the parent's network_config.security_group_networktag: only security groups with this tag value get the S3 Tables egress rule."
+  type        = string
+  default     = "database"
+}
