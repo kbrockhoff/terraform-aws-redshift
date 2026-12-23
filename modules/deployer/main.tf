@@ -233,9 +233,12 @@ data "aws_iam_policy_document" "main" {
         "glue:UntagResource",
         "glue:UpdateDatabase",
       ]
+      # DeleteDatabase also authorizes against the database's tables and functions
       resources = [
         "${format(local.arn_prefix_regional, "glue")}:catalog",
         "${format(local.arn_prefix_regional, "glue")}:database/${local.glue_name}_*",
+        "${format(local.arn_prefix_regional, "glue")}:table/${local.glue_name}_*/*",
+        "${format(local.arn_prefix_regional, "glue")}:userDefinedFunction/${local.glue_name}_*/*",
       ]
     }
   }
@@ -248,7 +251,10 @@ data "aws_iam_policy_document" "main" {
     content {
       sid    = "LakeFormationGrants"
       effect = "Allow"
+      # GetDataAccess: Glue reads the federated S3 Tables metadata with Lake Formation vended
+      # credentials, which Lake Formation checks before it grants on the target
       actions = [
+        "lakeformation:GetDataAccess",
         "lakeformation:GrantPermissions",
         "lakeformation:ListPermissions",
         "lakeformation:RevokePermissions",
@@ -371,7 +377,8 @@ data "aws_iam_policy_document" "operations" {
       "lambda:UpdateFunctionCode",
       "lambda:UpdateFunctionConfiguration",
     ]
-    resources = local.function_arns
+    # aws_lambda_invocation invokes the qualified ARN (function:<name>:$LATEST)
+    resources = concat(local.function_arns, [for arn in local.function_arns : "${arn}:*"])
   }
 
   # Redshift creates the managed admin secret as the caller
@@ -454,7 +461,8 @@ data "aws_iam_policy_document" "operations" {
   }
 
   # Lambda encrypts the function environment and Secrets Manager encrypts the managed admin
-  # secret with the module key as the caller while the resources are created
+  # secret with the module key as the caller while the resources are created; Redshift
+  # Serverless retires its grants as the caller when the namespace is deleted
   statement {
     sid    = "KmsUseViaServices"
     effect = "Allow"
@@ -462,6 +470,7 @@ data "aws_iam_policy_document" "operations" {
       "kms:Decrypt",
       "kms:Encrypt",
       "kms:GenerateDataKey",
+      "kms:RetireGrant",
     ]
     resources = ["${format(local.arn_prefix_regional, "kms")}:key/*"]
 
