@@ -61,7 +61,7 @@ MissionCritical rejected in the MVP; None (explicit values).
 
 ## Principles Check
 
-Principles v1.2.0. Every gate passes (re-checked after /iac.analyze remediation, 2026-12-22). Items marked † are recorded in Complexity Tracking.
+Principles v1.3.0. Every gate passes (re-checked after /iac.analyze remediation, 2026-12-22; v1.3.0 records the S3 Tables egress rule exception, 2026-12-23). Items marked † are recorded in Complexity Tracking.
 
 | Principle | Gate | How the plan satisfies it |
 |-----------|------|---------------------------|
@@ -78,7 +78,7 @@ Principles v1.2.0. Every gate passes (re-checked after /iac.analyze remediation,
 | Lock Versions and Release Semantically | versions.tf everywhere, pinned Lambda deps, release-please | Root, submodules and examples declare Terraform/AWS/archive constraints; Lambdas use only the runtime's boto3 (no third-party deps) and pin `requirements-dev.txt` for tests; release-please, first release v0.1.0. |
 | Environment-Driven Defaults | New capabilities defined in `environment_defaults` first | See Environment Configuration table. |
 | Serverless First, Provisioned by Choice | No serverless-only contract that breaks provisioned later | Shared inputs are model-neutral (`database_config`, `network_config`, `backup_config`, `logging_config`); serverless knobs isolated in `serverless_config`. |
-| Compose, Don't Accumulate | No VPC/SG/zone/S3 Tables creation | Module creates no security groups, subnets, hosted zones, certificates or S3 table buckets. |
+| Compose, Don't Accumulate | No VPC/SG/zone/S3 Tables creation | Module creates no security groups, subnets, hosted zones, certificates or S3 table buckets. With S3 Tables enabled it adds one HTTPS egress rule to the looked-up database security groups (Iceberg reads need outbound access the database convention denies). |
 
 ## Infrastructure Architecture
 
@@ -200,7 +200,7 @@ The module creates no VPC resources.
   at least 3 subnets in 3 AZs in most Regions; a precondition fails the plan if fewer are found.
 - **Security groups**: `network_config.security_group_ids`, else `data "aws_security_groups"`
   filtered by `tag:${networktags_name} = database` in the VPC. A precondition fails the plan with a
-  clear message when none is found (FR-008). The module never creates or edits security groups.
+  clear message when none is found (FR-008). The module never creates security groups; with S3 Tables enabled it adds an HTTPS (443) egress rule to the looked-up groups only.
 - **Required rules (documented in README, FR-010)**: inbound TCP 5439 from clients; outbound TCP
   443 to the S3 managed prefix list (COPY/UNLOAD and S3 Tables under enhanced VPC routing); an S3
   gateway endpoint on the subnets' route tables. Without them, COPY hangs until

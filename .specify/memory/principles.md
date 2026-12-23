@@ -1,24 +1,27 @@
 <!--
 Sync Impact Report
 ==================
-Version change: 1.1.0 → 1.2.0
-Bump rationale: MINOR. Materially changes guidance in two principles after /iac.analyze found the
-spec and plan in conflict with them (findings D1, D3). No principle is removed or renamed.
+Version change: 1.2.0 → 1.3.0
+Bump rationale: MINOR. Adds one narrow, materially new exception to two principles: the T056
+deployer-role test run showed that a warehouse fronting Iceberg tables in S3 Tables cannot reach
+the catalog and table endpoints through database security groups that, by convention, allow no
+outbound traffic. No principle is removed or renamed.
 
 Modified principles:
-- Protect Warehouse Data by Default — credentials are platform-managed and rotated by default; a
-  consumer may explicitly supply one (opt-out), which MUST never be stored in configuration, state
-  or outputs
-- Never Lose Data by Accident — Enhanced no longer blocks destroy in every tier: Production blocks
-  destroy by default and UAT may opt in; final snapshots remain mandatory in Enhanced
+- Make Dependencies Explicit — security groups are still inputs or NetworkTags lookups; with S3
+  Tables read access enabled the module adds one HTTPS egress rule to the looked-up groups only
+- Compose, Don't Accumulate — security groups still belong to other modules, with that single
+  egress rule as the recorded exception
 
 Added sections: none
 Removed sections: none
 
 Templates and commands reviewed:
 - ✅ .specify/templates/*.md, .claude/commands/iac.*.md — no change needed
-- ✅ specs/001-serverless-warehouse/spec.md — FR-014 records the opt-out; FR-029 already matches
-- ✅ AGENTS.md — NetworkTags lookup exception documented (task T053)
+- ✅ specs/001-serverless-warehouse/plan.md — Compose row and security group bullet describe the
+  egress rule
+- ✅ README.md — Network Requirements documents the rule and the caller-supplied group case
+- ✅ AGENTS.md — NetworkTags lookup paragraph mentions the egress rule
 
 Deferred TODOs: none
 -->
@@ -148,7 +151,10 @@ resources and submodules. Identifiers of existing resources (KMS keys, SNS topic
 certificates, IAM roles, security groups) are accepted as inputs. The only discovery by convention
 is the organization's network tagging: when subnets or security groups are not supplied, the module
 looks them up by the `NetworkTags` key (security groups tagged `database`), and fails the plan with
-a clear message when the lookup finds nothing.
+a clear message when the lookup finds nothing. Looked-up groups follow the organization's
+convention that databases have no outbound access; the one change the module MAY make to them is
+the S3 Tables egress rule recorded under Compose, Don't Accumulate. Supplied security groups are
+never modified.
 
 ### Validate Before Merge
 
@@ -198,6 +204,14 @@ and tables, data loading, ETL, zero-ETL integrations and BI tooling belong in ot
 tools that consume this module's outputs. Requests to add them here are resolved by exposing the
 outputs they need, not by adding feature flags.
 
+One narrow exception is recorded: when read access to Iceberg tables in S3 Tables is enabled, the
+module adds a single HTTPS (TCP 443) egress rule to the database security groups it looked up by
+`NetworkTags`. Fronting Iceberg tables requires outbound HTTPS to the catalog, permissions, token
+and table endpoints, which the no-outbound database convention denies, and the rule's lifetime is
+tied to the feature that needs it. The module still creates no security groups, never edits
+security groups a consumer supplies, and adds no other rules; any further exception requires its
+own amendment.
+
 ## Governance
 
 **Authority and Precedence**: These principles govern all specifications, plans, tasks and code for
@@ -224,4 +238,4 @@ affect existing consumers include migration guidance in the CHANGELOG.
 (file layout, style and test patterns) lives in `AGENTS.md`, which changes more often and MUST NOT
 contradict these principles.
 
-**Version**: 1.2.0 | **Ratified**: 2026-12-22 | **Last Amended**: 2026-12-22
+**Version**: 1.3.0 | **Ratified**: 2026-12-22 | **Last Amended**: 2026-12-23
