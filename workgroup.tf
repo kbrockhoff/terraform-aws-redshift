@@ -69,6 +69,17 @@ resource "aws_redshiftserverless_usage_limit" "this" {
   amount        = each.value.amount
   period        = each.value.period
   breach_action = each.value.breach_action
+
+  # Creating a usage limit puts the workgroup in MODIFYING for about a minute after the call
+  # returns, and Redshift rejects endpoint, domain, snapshot and Data API calls meanwhile. Usage
+  # limits are therefore created after everything else that operates on the workgroup.
+  depends_on = [
+    aws_redshiftserverless_endpoint_access.this,
+    aws_redshiftserverless_custom_domain_association.this,
+    aws_redshiftserverless_snapshot.manual,
+    aws_lambda_invocation.warehouse_ops,
+    aws_lambda_invocation.sql_reconcile,
+  ]
 }
 
 # Additional VPC endpoints, including endpoints in other accounts (FR-011)
