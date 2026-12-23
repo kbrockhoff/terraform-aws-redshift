@@ -41,6 +41,11 @@ variable "environment_type" {
     ], var.environment_type)
     error_message = "Environment type must be one of: None, Ephemeral, Development, Testing, UAT, Production, MissionCritical."
   }
+
+  validation {
+    condition     = var.environment_type != "MissionCritical"
+    error_message = "MissionCritical is not supported for serverless deployments in this release: its 5-minute RPO cannot be met by serverless backups. It will be available with provisioned support."
+  }
 }
 
 variable "networktags_name" {
@@ -126,11 +131,599 @@ variable "alarms_config" {
 # ----
 
 variable "cost_estimation_config" {
-  description = "Configuration object for monthly cost estimation"
+  description = <<-EOT
+    Monthly cost estimation and its usage assumptions.
+    assumed_hours_per_month: active compute hours (null uses the environment: Baseline 20, UAT 80, Production 300).
+    redshift_storage_gb: average managed storage. snapshot_storage_gb: unique snapshot storage (counted only when snapshots are kept).
+    log_ingestion_gb_monthly: audit and Lambda logs ingested per month.
+  EOT
   type = object({
-    enabled = bool
+    enabled                  = bool
+    assumed_hours_per_month  = optional(number)
+    redshift_storage_gb      = optional(number, 100)
+    snapshot_storage_gb      = optional(number, 10)
+    log_ingestion_gb_monthly = optional(number, 5)
   })
   default = {
     enabled = true
+  }
+
+  validation {
+    condition = (
+      try(var.cost_estimation_config.assumed_hours_per_month, null) == null ||
+      try(var.cost_estimation_config.assumed_hours_per_month >= 0 && var.cost_estimation_config.assumed_hours_per_month <= 744, false)
+    )
+    error_message = "cost_estimation_config.assumed_hours_per_month must be between 0 and 744."
+  }
+}
+
+# ----
+# Warehouse
+# ----
+
+variable "name" {
+  description = "Optional name appended to name_prefix for the namespace and workgroup. When null, both are named name_prefix."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.name == null || can(regex(
+      "^[a-z0-9-]{3,64}$", "${var.name_prefix}-${coalesce(var.name, "x")}"
+    ))
+    error_message = "name_prefix-name must be 3 to 64 lowercase letters, digits or hyphens."
+  }
+}
+
+variable "deployment_type" {
+  description = "Warehouse deployment model. Only 'serverless' is supported in this release; 'provisioned' is planned."
+  type        = string
+  default     = "serverless"
+
+  validation {
+    condition     = var.deployment_type == "serverless"
+    error_message = "deployment_type must be 'serverless'. Provisioned clusters are not supported in this release."
+  }
+}
+
+variable "serverless_config" {
+  description = <<-EOT
+    Serverless workgroup settings. Null attributes use the environment default.
+    base_capacity: RPUs (4, or a multiple of 8 from 8 to 1024). Exclusive with price_performance_target.
+    max_capacity: RPU ceiling (>= base_capacity, <= 1024).
+    price_performance_target: AI-driven scaling instead of a fixed base capacity (level 1, 25, 50, 75 or 100).
+    config_parameters: overrides for the workgroup parameters; the module always sends the full set.
+  EOT
+  type = object({
+    base_capacity = optional(number)
+    max_capacity  = optional(number)
+    price_performance_target = optional(object({
+      enabled = bool
+      level   = number
+    }))
+    port                 = optional(number, 5439)
+    track_name           = optional(string, "current")
+    publicly_accessible  = optional(bool, false)
+    enhanced_vpc_routing = optional(bool, true)
+    config_parameters    = optional(map(string), {})
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = (
+      var.serverless_config.base_capacity == null ||
+      try(var.serverless_config.base_capacity == 4 || (
+        var.serverless_config.base_capacity >= 8 &&
+        var.serverless_config.base_capacity <= 1024 &&
+        var.serverless_config.base_capacity % 8 == 0
+      ), false)
+    )
+    error_message = "base_capacity must be 4, or a multiple of 8 from 8 to 1024."
+  }
+
+  validation {
+    condition = (
+      var.serverless_config.max_capacity == null ||
+      try(var.serverless_config.max_capacity <= 1024 && var.serverless_config.max_capacity >= coalesce(var.serverless_config.base_capacity, 4), false)
+    )
+    error_message = "max_capacity must be at least base_capacity (or 4) and at most 1024."
+  }
+
+  validation {
+    condition = (
+      try(var.serverless_config.price_performance_target.enabled, false) == false ||
+      try(contains([1, 25, 50, 75, 100], var.serverless_config.price_performance_target.level), false)
+    )
+    error_message = "price_performance_target.level must be one of 1, 25, 50, 75 or 100."
+  }
+
+  validation {
+    condition = !(
+      try(var.serverless_config.price_performance_target.enabled, false) &&
+      var.serverless_config.base_capacity != null
+    )
+    error_message = "Set either base_capacity or an enabled price_performance_target, not both."
+  }
+
+  validation {
+    condition = alltrue([
+      for k in keys(var.serverless_config.config_parameters) : contains([
+        "auto_mv", "datestyle", "enable_case_sensitive_identifier", "enable_user_activity_logging",
+        "max_query_execution_time", "query_group", "require_ssl", "search_path", "use_fips_ssl",
+      ], k)
+    ])
+    error_message = "config_parameters keys must be among: auto_mv, datestyle, enable_case_sensitive_identifier, enable_user_activity_logging, max_query_execution_time, query_group, require_ssl, search_path, use_fips_ssl."
+  }
+
+  validation {
+    condition = (
+      (var.serverless_config.port >= 5431 && var.serverless_config.port <= 5455) ||
+      (var.serverless_config.port >= 8191 && var.serverless_config.port <= 8215)
+    )
+    error_message = "port must be in 5431-5455 or 8191-8215."
+  }
+}
+
+variable "usage_limits" {
+  description = "RPU-hour usage limits for the workgroup. Null uses the environment limit; an empty list creates none."
+  type = list(object({
+    usage_type    = optional(string, "serverless-compute")
+    amount        = number
+    period        = optional(string, "monthly")
+    breach_action = optional(string, "log")
+  }))
+  default = null
+
+  validation {
+    condition = var.usage_limits == null || alltrue([
+      for l in coalesce(var.usage_limits, []) :
+      contains(["serverless-compute", "cross-region-datasharing"], l.usage_type) &&
+      contains(["daily", "weekly", "monthly"], l.period) &&
+      contains(["log", "emit-metric", "deactivate"], l.breach_action) &&
+      l.amount > 0
+    ])
+    error_message = "Each usage limit needs amount > 0, usage_type serverless-compute or cross-region-datasharing, period daily, weekly or monthly, and breach_action log, emit-metric or deactivate."
+  }
+}
+
+# ----
+# Network
+# ----
+
+variable "network_config" {
+  description = <<-EOT
+    Network placement. When subnet_ids or security_group_ids are empty, the module looks them up by
+    the networktags_name tag (subnets tagged subnet_networktag, security groups tagged
+    security_group_networktag), optionally within vpc_id. The module never creates security groups.
+  EOT
+  type = object({
+    vpc_id                    = optional(string)
+    subnet_ids                = optional(list(string), [])
+    subnet_networktag         = optional(string, "private")
+    security_group_ids        = optional(list(string), [])
+    security_group_networktag = optional(string, "database")
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for id in var.network_config.subnet_ids : startswith(id, "subnet-")])
+    error_message = "network_config.subnet_ids must be subnet IDs (subnet-...)."
+  }
+
+  validation {
+    condition     = alltrue([for id in var.network_config.security_group_ids : startswith(id, "sg-")])
+    error_message = "network_config.security_group_ids must be security group IDs (sg-...)."
+  }
+
+  validation {
+    condition     = var.network_config.vpc_id == null || startswith(coalesce(var.network_config.vpc_id, "vpc-"), "vpc-")
+    error_message = "network_config.vpc_id must be a VPC ID (vpc-...)."
+  }
+}
+
+variable "endpoint_access" {
+  description = "Additional VPC endpoints for the workgroup, keyed by endpoint name suffix."
+  type = map(object({
+    subnet_ids         = list(string)
+    security_group_ids = list(string)
+    owner_account      = optional(string)
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for k in keys(var.endpoint_access) : can(regex("^[a-z][a-z0-9-]{0,29}$", k))])
+    error_message = "endpoint_access keys must start with a lowercase letter and contain up to 30 lowercase letters, digits or hyphens."
+  }
+}
+
+# ----
+# Database
+# ----
+
+variable "database_config" {
+  description = <<-EOT
+    Database settings and access declared as code. db_name and admin_username apply at creation only.
+    roles, users, groups and datashares are reconciled by the SQL executor; only objects declared
+    here are ever changed or dropped.
+  EOT
+  type = object({
+    db_name                 = optional(string, "dev")
+    admin_username          = optional(string, "admin")
+    admin_secret_kms_key_id = optional(string)
+    roles = optional(map(object({
+      member_of = optional(list(string), [])
+      grants = optional(list(object({
+        privileges  = list(string)
+        object_type = string
+        object_name = string
+      })), [])
+    })), {})
+    users = optional(map(object({
+      roles            = optional(list(string), [])
+      connection_limit = optional(number)
+    })), {})
+    groups = optional(map(list(string)), {})
+    datashares = optional(object({
+      produce = optional(map(object({
+        schemas = list(string)
+        tables  = optional(list(string))
+        consumers = list(object({
+          namespace_id = optional(string)
+          account_id   = optional(string)
+          region       = optional(string)
+        }))
+      })), {})
+      consume = optional(map(object({
+        producer_arn  = string
+        database_name = string
+      })), {})
+    }), {})
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = alltrue([
+      for id in concat(
+        [var.database_config.db_name, var.database_config.admin_username],
+        keys(var.database_config.roles),
+        keys(var.database_config.users),
+        keys(var.database_config.groups),
+        keys(var.database_config.datashares.produce),
+        keys(var.database_config.datashares.consume),
+        [for c in values(var.database_config.datashares.consume) : c.database_name],
+      ) : can(regex("^[A-Za-z_][A-Za-z0-9_$]{0,126}$", id))
+    ])
+    error_message = "Database identifiers (db_name, admin_username, role, user, group, data share and database names) must match ^[A-Za-z_][A-Za-z0-9_$]{0,126}$."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      [for u in values(var.database_config.users) : [
+        for r in u.roles : contains(keys(var.database_config.roles), r) || strcontains(r, ":")
+      ]],
+      [for ro in values(var.database_config.roles) : [
+        for r in ro.member_of : contains(keys(var.database_config.roles), r) || strcontains(r, ":")
+      ]],
+      [for members in values(var.database_config.groups) : [
+        for m in members : contains(keys(var.database_config.users), m)
+      ]],
+    ]))
+    error_message = "Role references must name a declared role, a system role (sys:...) or an Identity Center role (namespace:group); group members must be declared users."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for ro in values(var.database_config.roles) : [
+        for g in ro.grants : contains(["schema", "table", "all_tables_in_schema", "database", "datashare"], g.object_type) && length(g.privileges) > 0
+      ]
+    ]))
+    error_message = "Each grant needs at least one privilege and object_type schema, table, all_tables_in_schema, database or datashare."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for ds in values(var.database_config.datashares.produce) : [
+        for c in ds.consumers : (c.namespace_id == null) != (c.account_id == null)
+      ]
+    ]))
+    error_message = "Each data share consumer needs exactly one of namespace_id or account_id."
+  }
+}
+
+variable "admin_password" {
+  description = "Optional admin password, sent write-only so it never reaches state or plans. Opts out of the Redshift-managed, rotated secret. Requires admin_password_version and sql_execution_config.method other than data_api."
+  type        = string
+  default     = null
+  ephemeral   = true
+  sensitive   = true
+
+  validation {
+    condition = var.admin_password == null || (
+      length(coalesce(var.admin_password, "x")) >= 8 &&
+      can(regex("[A-Z]", coalesce(var.admin_password, "x"))) &&
+      can(regex("[a-z]", coalesce(var.admin_password, "x"))) &&
+      can(regex("[0-9]", coalesce(var.admin_password, "x")))
+    )
+    error_message = "admin_password must be at least 8 characters with an uppercase letter, a lowercase letter and a digit."
+  }
+}
+
+variable "admin_password_version" {
+  description = "Version of admin_password. Required with admin_password; increment it to change the password."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.admin_password_version == null || try(var.admin_password_version >= 1, false)
+    error_message = "admin_password_version must be at least 1."
+  }
+
+  validation {
+    condition     = (var.admin_password == null) == (var.admin_password_version == null)
+    error_message = "Set admin_password and admin_password_version together, or neither (Redshift-managed secret)."
+  }
+}
+
+variable "sql_execution_config" {
+  description = <<-EOT
+    How declared database objects are applied.
+    data_api (default): a module Lambda reconciles through the Redshift Data API; requires the managed admin password.
+    provider: statements are rendered to the rendered_sql output for a database provider in the caller.
+    none: statements are rendered to the rendered_sql output only.
+    auth: iam (temporary credentials, default) or secret (admin secret).
+  EOT
+  type = object({
+    method = optional(string, "data_api")
+    auth   = optional(string, "iam")
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = contains(["data_api", "provider", "none"], var.sql_execution_config.method)
+    error_message = "sql_execution_config.method must be data_api, provider or none."
+  }
+
+  validation {
+    condition     = contains(["iam", "secret"], var.sql_execution_config.auth)
+    error_message = "sql_execution_config.auth must be iam or secret."
+  }
+}
+
+variable "workload_role_config" {
+  description = "Default IAM role the warehouse assumes for COPY, UNLOAD and external data. It has no permissions unless granted here."
+  type = object({
+    policy_arns             = optional(set(string), [])
+    source_policy_documents = optional(list(string), [])
+    additional_role_arns    = optional(list(string), [])
+    permissions_boundary    = optional(string)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = alltrue([
+      for a in concat(tolist(var.workload_role_config.policy_arns), var.workload_role_config.additional_role_arns, compact([var.workload_role_config.permissions_boundary])) :
+      startswith(a, "arn:")
+    ])
+    error_message = "workload_role_config ARNs must start with arn:."
+  }
+}
+
+# ----
+# Backup and recovery
+# ----
+
+variable "backup_config" {
+  description = <<-EOT
+    Backup and recovery. Null attributes use the environment default.
+    restore_from: used only when the warehouse is created; later changes are ignored.
+    schedules: snapshot schedules (cron in the six-field AWS format, at least one hour apart; retention_days -1 keeps forever).
+    final_snapshot / final_snapshot_retention_days: snapshot taken before the namespace is destroyed or replaced.
+    deletion_protection: while true, destroying or replacing the namespace fails. On by default in Production.
+  EOT
+  type = object({
+    restore_from = optional(object({
+      snapshot_name     = optional(string)
+      snapshot_arn      = optional(string)
+      recovery_point_id = optional(string)
+      owner_account     = optional(string)
+    }))
+    schedules = optional(list(object({
+      label          = string
+      cron           = string
+      retention_days = number
+    })))
+    final_snapshot                = optional(bool)
+    final_snapshot_retention_days = optional(number)
+    deletion_protection           = optional(bool)
+    manual_snapshots = optional(map(object({
+      retention_days = optional(number, -1)
+    })), {})
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = var.backup_config.restore_from == null || length(compact([
+      try(var.backup_config.restore_from.snapshot_name, null),
+      try(var.backup_config.restore_from.snapshot_arn, null),
+      try(var.backup_config.restore_from.recovery_point_id, null),
+    ])) == 1
+    error_message = "backup_config.restore_from needs exactly one of snapshot_name, snapshot_arn or recovery_point_id."
+  }
+
+  validation {
+    condition = var.backup_config.schedules == null || (
+      length(distinct([for s in coalesce(var.backup_config.schedules, []) : s.label])) == length(coalesce(var.backup_config.schedules, [])) &&
+      alltrue([for s in coalesce(var.backup_config.schedules, []) :
+        can(regex("^[a-z0-9-]{1,20}$", s.label)) &&
+        length(split(" ", s.cron)) == 6 &&
+        (s.retention_days == -1 || (s.retention_days >= 1 && s.retention_days <= 3653))
+      ])
+    )
+    error_message = "Snapshot schedules need unique labels of 1-20 lowercase letters, digits or hyphens, a six-field cron expression, and retention_days of -1 or 1-3653."
+  }
+
+  validation {
+    condition = var.backup_config.final_snapshot_retention_days == null || try(
+      var.backup_config.final_snapshot_retention_days == -1 ||
+      (var.backup_config.final_snapshot_retention_days >= 1 && var.backup_config.final_snapshot_retention_days <= 3653),
+    false)
+    error_message = "final_snapshot_retention_days must be -1 (keep indefinitely) or 1-3653."
+  }
+
+  validation {
+    condition = alltrue([
+      for k, v in var.backup_config.manual_snapshots :
+      can(regex("^[a-z0-9-]{1,64}$", k)) && (v.retention_days == -1 || (v.retention_days >= 1 && v.retention_days <= 3653))
+    ])
+    error_message = "manual_snapshots keys must be 1-64 lowercase letters, digits or hyphens, with retention_days -1 or 1-3653."
+  }
+}
+
+# ----
+# Logging
+# ----
+
+variable "logging_config" {
+  description = "Audit log exports to CloudWatch Logs. retention_days null uses the environment default."
+  type = object({
+    exports        = optional(list(string), ["connectionlog", "userlog", "useractivitylog"])
+    retention_days = optional(number)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = (
+      length(distinct(var.logging_config.exports)) == length(var.logging_config.exports) &&
+      alltrue([for e in var.logging_config.exports : contains(["connectionlog", "userlog", "useractivitylog"], e)])
+    )
+    error_message = "logging_config.exports must be distinct values among connectionlog, userlog and useractivitylog."
+  }
+
+  validation {
+    condition = var.logging_config.retention_days == null || contains(
+      [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653],
+      coalesce(var.logging_config.retention_days, 7)
+    )
+    error_message = "logging_config.retention_days must be a CloudWatch Logs retention value (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653)."
+  }
+}
+
+# ----
+# Optional features
+# ----
+
+variable "stable_dns_config" {
+  description = "Optional stable DNS name (CNAME) for the warehouse endpoint, kept the same when the warehouse is replaced. Off by default."
+  type = object({
+    enabled         = optional(bool, false)
+    zone_id         = optional(string)
+    record_name     = optional(string)
+    certificate_arn = optional(string)
+    ttl             = optional(number, 60)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = !var.stable_dns_config.enabled || var.stable_dns_config.zone_id != null
+    error_message = "stable_dns_config.enabled requires stable_dns_config.zone_id."
+  }
+
+  validation {
+    condition     = var.stable_dns_config.certificate_arn == null || can(regex("^arn:[^:]+:acm:", coalesce(var.stable_dns_config.certificate_arn, "x")))
+    error_message = "stable_dns_config.certificate_arn must be an ACM certificate ARN."
+  }
+}
+
+variable "idc_config" {
+  description = "Optional IAM Identity Center single sign-on. group_role_mappings maps an Identity Center group to database roles. Off by default."
+  type = object({
+    enabled             = optional(bool, false)
+    instance_arn        = optional(string)
+    identity_namespace  = optional(string, "awsidc")
+    display_name        = optional(string)
+    group_role_mappings = optional(map(list(string)), {})
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = !var.idc_config.enabled || var.idc_config.instance_arn != null
+    error_message = "idc_config.enabled requires idc_config.instance_arn."
+  }
+
+  validation {
+    condition     = can(regex("^[A-Za-z][A-Za-z0-9_]{0,62}$", var.idc_config.identity_namespace))
+    error_message = "idc_config.identity_namespace must start with a letter and contain up to 63 letters, digits or underscores."
+  }
+}
+
+variable "catalog_config" {
+  description = "Optional registration of the namespace in the AWS Glue Data Catalog. Off by default."
+  type = object({
+    enabled             = optional(bool, false)
+    consumer_account_id = optional(string)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = var.catalog_config.consumer_account_id == null || can(regex("^[0-9]{12}$", coalesce(var.catalog_config.consumer_account_id, "x")))
+    error_message = "catalog_config.consumer_account_id must be a 12-digit account ID."
+  }
+}
+
+variable "s3tables_config" {
+  description = "Optional read-only access to Amazon S3 Tables namespaces through Glue resource links and Lake Formation grants. Off by default."
+  type = object({
+    enabled = optional(bool, false)
+    namespaces = optional(list(object({
+      table_bucket_arn = string
+      namespace        = string
+      tables           = optional(list(string))
+      schema_name      = optional(string)
+      grant_to_roles   = optional(list(string), [])
+    })), [])
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = !var.s3tables_config.enabled || length(var.s3tables_config.namespaces) > 0
+    error_message = "s3tables_config.enabled requires at least one namespace."
+  }
+
+  validation {
+    condition = alltrue([
+      for n in var.s3tables_config.namespaces :
+      can(regex("^arn:[^:]+:s3tables:[^:]+:[0-9]{12}:bucket/[a-z0-9-]+$", n.table_bucket_arn)) &&
+      can(regex("^[a-z0-9_]{1,255}$", n.namespace)) &&
+      (n.schema_name == null || can(regex("^[A-Za-z_][A-Za-z0-9_$]{0,126}$", coalesce(n.schema_name, "x"))))
+    ])
+    error_message = "Each S3 Tables namespace needs a table bucket ARN (arn:...:s3tables:<region>:<account>:bucket/<name>), a namespace of lowercase letters, digits or underscores, and a valid schema_name if set."
+  }
+
+  validation {
+    condition     = length(distinct([for n in var.s3tables_config.namespaces : coalesce(n.schema_name, n.namespace)])) == length(var.s3tables_config.namespaces)
+    error_message = "S3 Tables schema names (schema_name, or namespace when unset) must be unique."
+  }
+}
+
+variable "authentication_profiles" {
+  description = "Redshift authentication profiles, keyed by profile name; each value is the profile content object."
+  type        = map(any)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for k in keys(var.authentication_profiles) : can(regex("^[a-zA-Z0-9-]{1,63}$", k))])
+    error_message = "authentication_profiles keys must be 1-63 letters, digits or hyphens."
   }
 }
