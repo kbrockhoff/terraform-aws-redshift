@@ -1,0 +1,211 @@
+import pytest
+
+import handler
+import reconcile
+
+SECRET = "arn:aws:secretsmanager:us-east-1:111122223333:secret:redshift!acme-dev-admin-AbCdEf"
+
+
+class FakeDataApi:
+    """Stands in for the redshift-data client and records what ran, and with which credentials."""
+
+    def __init__(self, ledger_exists=True, ledger=(), present=None, fail_on=None, module_admin=True):
+        self.ledger_exists = ledger_exists
+        self.ledger = list(ledger)
+        self.present = present or {}
+        self.fail_on = fail_on
+        self.module_admin = module_admin
+        self.ran = []  # (sqls, used_secret)
+        self.results = {}
+        self.counter = 0
+
+    def _store(self, sqls, rows=None, error=None, sub=None):
+        self.counter += 1
+        sid = f"s{self.counter}"
+        self.results[sid] = (rows, error, sub)
+        return {"Id": sid}
+
+    def _rows_for(self, sql):
+        if sql == handler.LEDGER_EXISTS_SQL:
+            return [[{"longValue": 1 if self.ledger_exists else 0}]]
+        if "role_name = 'module_admin'" in sql:
+            return [[{"longValue": 1 if self.module_admin else 0}]]
+        if sql.startswith("select object_key"):
+            return [[{"stringValue": k}] for k in self.ledger]
+        for kind, query in reconcile.STATE_QUERIES.items():
+            if sql == query:
+                return [[{"stringValue": v} if v is not None else {"isNull": True} for v in row]
+                        for row in self.present.get(kind, [])]
+        return None
+
+    def execute_statement(self, Sql, WorkgroupName, Database, SecretArn=None):
+        rows = self._rows_for(Sql)
+        if rows is None:
+            self.ran.append(([Sql], SecretArn is not None))
+            if self.fail_on and self.fail_on in Sql:
+                return self._store([Sql], error="ERROR: permission denied")
+        return self._store([Sql], rows=rows)
+
+    def batch_execute_statement(self, Sqls, WorkgroupName, Database, SecretArn=None):
+        self.ran.append((list(Sqls), SecretArn is not None))
+        for i, sql in enumerate(Sqls):
+            if self.fail_on and self.fail_on in sql:
+                sub = [{"Status": "FINISHED"}] * i + [{"Status": "FAILED", "Error": "ERROR: role exists"}]
+                return self._store(Sqls, error="batch failed", sub=sub)
+        return self._store(Sqls)
+
+    def describe_statement(self, Id):
+        rows, error, sub = self.results[Id]
+        if error:
+            return {"Status": "FAILED", "Error": error, "SubStatements": sub or []}
+        return {"Status": "FINISHED", "HasResultSet": rows is not None}
+
+    def get_statement_result(self, Id, NextToken=None):
+        return {"Records": self.results[Id][0]}
+
+    def cancel_statement(self, Id):
+        return {}
+
+    def statements(self):
+        return [sql for sqls, _ in self.ran for sql in sqls]
+
+
+def event(action="create", declaration=None, **extra):
+    inp = {
+        "workgroup_name": "acme-dev", "database": "dev", "admin_secret_arn": SECRET, "auth": "iam",
+        "account_id": "111122223333", "idc": {"enabled": False},
+        "declaration": declaration if declaration is not None else {
+            "roles": {"analyst": {"member_of": [], "grants": []}},
+            "users": {"alice": {"roles": ["analyst"], "connection_limit": None}},
+        },
+        "declaration_hash": "abc123",
+    }
+    inp.update(extra)
+    return {**inp, "tf": {"action": action, "prev_input": None}}
+
+
+def no_sleep(_):
+    return None
+
+
+def test_first_run_bootstraps_with_the_secret_then_uses_iam():
+    api = FakeDataApi(ledger_exists=False, module_admin=False)
+
+    result = handler.handle(event(), api, sleep=no_sleep)
+
+    bootstrap_sqls, used_secret = api.ran[0]
+    assert used_secret
+    assert bootstrap_sqls[:2] == ["CREATE ROLE module_admin", "GRANT ROLE sys:superuser TO ROLE module_admin"]
+    assert all(not used for _, used in api.ran[1:])
+    assert result == {"declaration_hash": "abc123", "created": 3, "repaired": 0, "dropped": 0,
+                      "ledger_count": 3}
+
+
+def test_bootstrap_runs_only_once():
+    api = FakeDataApi(ledger_exists=True)
+    handler.handle(event(), api, sleep=no_sleep)
+    assert not any("module_admin" in sql and "CREATE ROLE" in sql for sql in api.statements())
+
+
+def test_bootstrap_without_managed_secret_explains_the_alternative():
+    api = FakeDataApi(ledger_exists=False)
+    with pytest.raises(handler.ReconcileFailed, match='method = \\"none\\"|method = "none"'):
+        handler.handle(event(admin_secret_arn=None), api, sleep=no_sleep)
+
+
+def test_statements_run_in_one_batch_and_the_ledger_is_updated():
+    api = FakeDataApi()
+    handler.handle(event(), api, sleep=no_sleep)
+    work, ledger = api.ran[0][0], api.ran[1][0]
+    assert work == ['CREATE ROLE "analyst"', 'CREATE USER "alice" PASSWORD DISABLE',
+                    'GRANT ROLE "analyst" TO "alice"']
+    assert ledger[0].startswith("INSERT INTO module_admin.managed_objects")
+
+
+def test_failure_reports_statement_number_with_literals_redacted():
+    api = FakeDataApi(fail_on="GRANT ROLE")
+    with pytest.raises(handler.ReconcileFailed) as err:
+        handler.handle(event(), api, sleep=no_sleep)
+    assert str(err.value) == ('ReconcileFailed: statement #3 "GRANT ROLE "analyst" TO "alice"" failed: '
+                              "ERROR: role exists")
+
+
+def test_non_transactional_statements_run_on_their_own():
+    declaration = {"s3tables_schemas": [{"schema": "lake", "link_database": "acme_dev_sales",
+                                         "region": "us-east-1", "grant_to_roles": []}]}
+    api = FakeDataApi()
+    api.fail_on = "LITERAL-NEVER"
+    handler.handle(event(declaration=declaration), api, sleep=no_sleep)
+    first = api.ran[0][0]
+    assert len(first) == 1 and first[0].startswith('CREATE EXTERNAL SCHEMA "lake"')
+    assert "'***'" in handler.redact(first[0])
+
+
+def test_delete_drops_ledger_objects_in_reverse_order():
+    ledger = ["role|analyst", "user|alice", "user_role|alice|analyst"]
+    present = {"role": [["analyst"]], "user": [["alice", "UNLIMITED"]], "user_role": [["alice", "analyst"]]}
+    api = FakeDataApi(ledger=ledger, present=present)
+
+    result = handler.handle(event("delete"), api, sleep=no_sleep)
+
+    assert api.ran[0][0] == ['REVOKE ROLE "analyst" FROM "alice"', 'DROP USER "alice"', 'DROP ROLE "analyst" FORCE']
+    assert result["dropped"] == 3 and result["ledger_count"] == 0
+
+
+def test_delete_before_any_bootstrap_does_nothing():
+    api = FakeDataApi(ledger_exists=False)
+    assert handler.handle(event("delete"), api, sleep=no_sleep)["dropped"] == 0
+    assert api.ran == []
+
+
+def test_more_than_forty_statements_are_split_into_batches():
+    users = {f"user_{i}": {"roles": [], "connection_limit": None} for i in range(85)}
+    api = FakeDataApi()
+    handler.handle(event(declaration={"users": users}), api, sleep=no_sleep)
+    assert [len(sqls) for sqls, _ in api.ran[:3]] == [40, 40, 5]
+
+
+def _denied(code="AccessDeniedException"):
+    from botocore.exceptions import ClientError
+    return ClientError({"Error": {"Code": code, "Message": "not authorized"}}, "Op")
+
+
+def test_propagation_retry_recovers_from_access_denied():
+    import handler as h
+    calls, slept = [], []
+    clock = iter([0, 5, 15]).__next__
+
+    def fn():
+        calls.append(1)
+        if len(calls) < 3:
+            raise _denied()
+        return "ok"
+
+    assert h.with_propagation_retry(fn, sleep=slept.append, clock=clock) == "ok"
+    assert len(calls) == 3 and slept == [h.PROPAGATION_RETRY_SECONDS] * 2
+
+
+def test_propagation_retry_gives_up_after_window():
+    import pytest
+    import handler as h
+    times = iter([0, 200]).__next__
+
+    def fn():
+        raise _denied("AccessDenied")
+
+    with pytest.raises(Exception, match="not authorized"):
+        h.with_propagation_retry(fn, sleep=lambda s: None, clock=times)
+
+
+def test_propagation_retry_does_not_retry_other_errors():
+    import pytest
+    import handler as h
+    calls = []
+
+    def fn():
+        calls.append(1)
+        raise _denied("ValidationException")
+
+    with pytest.raises(Exception):
+        h.with_propagation_retry(fn, sleep=lambda s: None, clock=lambda: 0)
+    assert calls == [1]
