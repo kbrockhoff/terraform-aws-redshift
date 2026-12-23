@@ -51,9 +51,9 @@ Standing up Redshift well takes much more than the `aws_redshift_cluster` or
    admin user, KMS key, port, subnets, IAM roles, logging) have one name.
 2. **Create or restore.** Create an empty database, or restore from a serverless
    snapshot, a recovery point, or a provisioned cluster snapshot (AWS can restore
-   a provisioned snapshot into serverless and the other way round). How to
-   restore into serverless from Terraform still needs research (beads
-   `awsrs-mpg`).
+   a provisioned snapshot into serverless and the other way round). Terraform
+   creates the empty namespace and workgroup, and the operations Lambda restores
+   into them (research.md R3; the provider has no restore support).
 3. **Switch safely.** Changing `deployment_type` takes a snapshot, restores it
    into the new model, and only then removes the old one. Data is never lost by
    accident. Clients can connect through an optional **stable DNS name** (off by

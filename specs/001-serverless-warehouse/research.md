@@ -100,9 +100,17 @@ AutomateTheCloud/redshift_serverless).
   - It passes `manageAdminPassword = true` and the module key, so the secret stays managed.
   - The namespace has `ignore_changes = [db_name, admin_username]`, because both come from the
     snapshot after restore.
-- **Still to verify in an apply test** (beads `awsrs-mpg` stays open until then): KMS key, IAM
-  roles and log exports are unchanged after restore. If they are not, the operations Lambda
-  re-applies them with `UpdateNamespace` before returning.
+- **Provider check (2026-12-23)**: hashicorp/aws 6.75.0 still has no restore argument on
+  `aws_redshiftserverless_namespace` and no serverless restore resource, so restore stays in the
+  operations Lambda. No state import is needed afterwards: the restore keeps the namespace and
+  workgroup Terraform created, and the next plan reads them back.
+- **Built**: `warehouse_ops` restores on `create` only (`restore_from` is ignored on update),
+  resumes a restore that a timed-out attempt left running, and then compares the namespace's KMS
+  key, IAM roles, default role and log exports with the module's values, putting them back with
+  one `UpdateNamespace` call if the restore changed them. Unit tests cover all three sources.
+- **Still to verify in an apply test** (beads `awsrs-mpg` stays open until then): whether a
+  restore actually changes the KMS key, IAM roles or log exports, and that the re-apply works.
+  The complete example test covers it, but no run has reached the restore step yet.
 
 ### R4. CloudWatch metrics
 
