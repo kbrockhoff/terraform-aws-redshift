@@ -31,15 +31,15 @@ submodules and examples. `make pre-commit` adds formatting, lint and docs.
 
 **Purpose**: Version constraints, the input contract, environment defaults and tooling
 
-- [ ] T001 Raise the AWS provider constraint to `>= 6.28` and add `hashicorp/archive >= 2.4` in versions.tf, examples/defaults/versions.tf, examples/complete/versions.tf, modules/cost-estimation/versions.tf and modules/deployer/versions.tf (research.md R5)
-- [ ] T002 Add the new input variables with types, defaults and validation blocks exactly as specified in modules.md §1 (`name`, `deployment_type`, `serverless_config`, `usage_limits`, `network_config`, `endpoint_access`, `database_config`, `admin_password` (ephemeral, sensitive), `admin_password_version`, `sql_execution_config`, `workload_role_config`, `backup_config`, `logging_config`, `stable_dns_config`, `idc_config`, `catalog_config`, `s3tables_config`, `authentication_profiles`). `deployment_type` accepts only `serverless` (FR-006). In variables.tf
-- [ ] T003 Add the MissionCritical rejection to the `environment_type` validation, with the FR-031 message from modules.md §1, in variables.tf
-- [ ] T004 Extend `local.environment_defaults` with every value in the plan.md Environment Configuration table: base/max RPU, usage limit amount, period and breach action, `max_query_execution_time`, snapshot schedules, final snapshot and its retention, deletion protection, audit and Lambda log retention, alarms, KMS window. Remove the MissionCritical entry, and resolve `effective_config` so non-null `*_config` attributes win (FR-039), in locals.tf
-- [ ] T005 Add locals for names (`namespace_name`, `workgroup_name` from `name_prefix`/`name`), the full nine-key `config_parameter` map (defaults merged with `serverless_config.config_parameters`, FR-005), feature flags (`create_sql_executor`, `create_warehouse_ops`, `idc_enabled`, `dns_enabled`, `s3tables_enabled`, `catalog_enabled`), and the rendered database declaration plus its SHA-256 hash, in locals.tf
-- [ ] T006 [P] Create the Lambda source skeletons with package `__init__.py`, `handler.py` stubs returning `{}`, and `tests/` folders in functions/sql_executor/ and functions/warehouse_ops/
-- [ ] T007 [P] Add `functions/requirements-dev.txt` (pinned `pytest`, `boto3`, `botocore`) and pytest targets `test-functions`, called from the `test` and `validate` targets, in Makefile
-- [ ] T008 [P] Ignore Lambda build artifacts (`.build/`, `__pycache__/`, `*.zip`) in .gitignore
-- [ ] T009 Run `make check` (setup checkpoint)
+- [X] T001 Raise the AWS provider constraint to `>= 6.28` and add `hashicorp/archive >= 2.4` in versions.tf, examples/defaults/versions.tf, examples/complete/versions.tf, modules/cost-estimation/versions.tf and modules/deployer/versions.tf (research.md R5)
+- [X] T002 Add the new input variables with types, defaults and validation blocks exactly as specified in modules.md §1 (`name`, `deployment_type`, `serverless_config`, `usage_limits`, `network_config`, `endpoint_access`, `database_config`, `admin_password` (ephemeral, sensitive), `admin_password_version`, `sql_execution_config`, `workload_role_config`, `backup_config`, `logging_config`, `stable_dns_config`, `idc_config`, `catalog_config`, `s3tables_config`, `authentication_profiles`). `deployment_type` accepts only `serverless` (FR-006). In variables.tf
+- [X] T003 Add the MissionCritical rejection to the `environment_type` validation, with the FR-031 message from modules.md §1, in variables.tf
+- [X] T004 Extend `local.environment_defaults` with every value in the plan.md Environment Configuration table: base/max RPU, usage limit amount, period and breach action, `max_query_execution_time`, snapshot schedules, final snapshot and its retention, deletion protection, audit and Lambda log retention, alarms, KMS window. Remove the MissionCritical entry, and resolve `effective_config` so non-null `*_config` attributes win (FR-039), in locals.tf
+- [X] T005 Add locals for names (`namespace_name`, `workgroup_name` from `name_prefix`/`name`), the full nine-key `config_parameter` map (defaults merged with `serverless_config.config_parameters`, FR-005), feature flags (`create_sql_executor`, `create_warehouse_ops`, `idc_enabled`, `dns_enabled`, `s3tables_enabled`, `catalog_enabled`), and the rendered database declaration plus its SHA-256 hash, in locals.tf
+- [X] T006 [P] Create the Lambda source skeletons with package `__init__.py`, `handler.py` stubs returning `{}`, and `tests/` folders in functions/sql_executor/ and functions/warehouse_ops/
+- [X] T007 [P] Add `functions/requirements-dev.txt` (pinned `pytest`, `boto3`, `botocore`) and pytest targets `test-functions`, called from the `test` and `validate` targets, in Makefile
+- [X] T008 [P] Ignore Lambda build artifacts (`.build/`, `__pycache__/`, `*.zip`) in .gitignore
+- [X] T009 Run `make check` (setup checkpoint)
 
 **Checkpoint**: The module validates with the new contract (resources still to come)
 
@@ -53,13 +53,13 @@ warehouse)
 **⚠️ CRITICAL**: Must complete before Phase 3. The namespace references the key, roles and log
 groups.
 
-- [ ] T010 Add `data.aws_subnets.database` (filter `tag:${var.networktags_name} = network_config.subnet_networktag`, VPC filter when `vpc_id` set) and `data.aws_security_groups.database` (filter `tag:${var.networktags_name} = network_config.security_group_networktag`), each used only when IDs are not supplied. Add `local.subnet_ids`/`local.security_group_ids`, with preconditions for ≥ 3 subnets in ≥ 3 AZs and ≥ 1 security group, with clear messages (FR-007, FR-008), in dependencies.tf
-- [ ] T011 Extend the KMS key policy with statements for Redshift Serverless (`kms:ViaService` redshift-serverless/redshift), Secrets Manager, CloudWatch Logs (`logs.<region>.amazonaws.com` with `kms:EncryptionContext:aws:logs:arn` condition) and Lambda. Each has account conditions (FR-013), in kms.tf
-- [ ] T012 [P] Create CloudWatch log groups `/aws/redshift/${namespace_name}/${type}` for each `logging_config.exports`, plus `/aws/lambda/<function>` for each Lambda that will be created, with environment retention and the module KMS key and `common_tags` (FR-034, FR-036), in logs.tf
-- [ ] T013 [P] Create the workload role (trust `redshift.amazonaws.com` and `redshift-serverless.amazonaws.com` with `aws:SourceAccount`; attach `workload_role_config.policy_arns`, `source_policy_documents`, permissions boundary) with no permissions by default (FR-012), in iam.tf
-- [ ] T014 Add the SQL executor role (Lambda trust with `aws:SourceAccount`; Data API actions on the workgroup ARN; statement reads conditioned on `redshift-data:statement-owner-iam-userid`; `redshift-serverless:GetCredentials`; `secretsmanager:GetSecretValue` on the admin secret only (needed for bootstrap); logs; `kms:Decrypt`; tag `RedshiftDbRoles = module_admin`) per plan.md Security and research.md R2, in iam.tf
-- [ ] T015 Add the warehouse operations role (Lambda trust with `aws:SourceAccount`; restore, snapshot, namespace get/update, scheduled-action CRUD, `redshift:RegisterNamespace`/`DeregisterNamespace` when catalog enabled, `iam:PassRole` for the scheduler role only, logs, KMS) and the snapshot scheduler role (trust `scheduler.redshift.amazonaws.com` with `aws:SourceAccount`; `redshift-serverless:CreateSnapshot` on this namespace) per research.md R6, in iam.tf
-- [ ] T016 Run `make check` (network & identity checkpoint)
+- [X] T010 Add `data.aws_subnets.database` (filter `tag:${var.networktags_name} = network_config.subnet_networktag`, VPC filter when `vpc_id` set) and `data.aws_security_groups.database` (filter `tag:${var.networktags_name} = network_config.security_group_networktag`), each used only when IDs are not supplied. Add `local.subnet_ids`/`local.security_group_ids`, with preconditions for ≥ 3 subnets in ≥ 3 AZs and ≥ 1 security group, with clear messages (FR-007, FR-008), in dependencies.tf
+- [X] T011 Extend the KMS key policy with statements for Redshift Serverless (`kms:ViaService` redshift-serverless/redshift), Secrets Manager, CloudWatch Logs (`logs.<region>.amazonaws.com` with `kms:EncryptionContext:aws:logs:arn` condition) and Lambda. Each has account conditions (FR-013), in kms.tf
+- [X] T012 [P] Create CloudWatch log groups `/aws/redshift/${namespace_name}/${type}` for each `logging_config.exports`, plus `/aws/lambda/<function>` for each Lambda that will be created, with environment retention and the module KMS key and `common_tags` (FR-034, FR-036), in logs.tf
+- [X] T013 [P] Create the workload role (trust `redshift.amazonaws.com` and `redshift-serverless.amazonaws.com` with `aws:SourceAccount`; attach `workload_role_config.policy_arns`, `source_policy_documents`, permissions boundary) with no permissions by default (FR-012), in iam.tf
+- [X] T014 Add the SQL executor role (Lambda trust with `aws:SourceAccount`; Data API actions on the workgroup ARN; statement reads conditioned on `redshift-data:statement-owner-iam-userid`; `redshift-serverless:GetCredentials`; `secretsmanager:GetSecretValue` on the admin secret only (needed for bootstrap); logs; `kms:Decrypt`; tag `RedshiftDbRoles = module_admin`) per plan.md Security and research.md R2, in iam.tf
+- [X] T015 Add the warehouse operations role (Lambda trust with `aws:SourceAccount`; restore, snapshot, namespace get/update, scheduled-action CRUD, `redshift:RegisterNamespace`/`DeregisterNamespace` when catalog enabled, `iam:PassRole` for the scheduler role only, logs, KMS) and the snapshot scheduler role (trust `scheduler.redshift.amazonaws.com` with `aws:SourceAccount`; `redshift-serverless:CreateSnapshot` on this namespace) per research.md R6, in iam.tf
+- [X] T016 Run `make check` (network & identity checkpoint)
 
 **Checkpoint**: Network, key, roles and log groups defined. The warehouse can now be built.
 
@@ -74,13 +74,13 @@ optional access features
 
 ### Warehouse core
 
-- [ ] T017 Create `aws_redshiftserverless_namespace.this`. Set `db_name` and `admin_username` from `database_config`; `manage_admin_password = true` unless `admin_password` is set (then `admin_user_password_wo` + `_version`); `admin_password_secret_kms_key_id`; `kms_key_id`; `iam_roles` (workload + additional); `default_iam_role_arn`; `log_exports`; `depends_on` the audit log groups; `lifecycle.ignore_changes = [db_name, admin_username]`; `common_data_tags` (FR-001, FR-002, FR-013–FR-015). In namespace.tf.
-- [ ] T018 Create `aws_redshiftserverless_workgroup.this`. Set `base_capacity` or the `price_performance_target` block (exclusive), `max_capacity`, `port`, `track_name`, `publicly_accessible`, `enhanced_vpc_routing`, `subnet_ids`, `security_group_ids`, and one `config_parameter` per key of the full map; add `lifecycle.replace_triggered_by` on the namespace ID (FR-003–FR-005, FR-009, FR-010, FR-030). In workgroup.tf.
-- [ ] T019 Add `aws_redshiftserverless_usage_limit.this` per effective usage limit (`resource_arn` = workgroup ARN) (FR-037), `aws_redshiftserverless_endpoint_access.this` per `endpoint_access` entry (FR-011), and `aws_redshiftserverless_snapshot.manual` per `backup_config.manual_snapshots` entry, in workgroup.tf
+- [X] T017 Create `aws_redshiftserverless_namespace.this`. Set `db_name` and `admin_username` from `database_config`; `manage_admin_password = true` unless `admin_password` is set (then `admin_user_password_wo` + `_version`); `admin_password_secret_kms_key_id`; `kms_key_id`; `iam_roles` (workload + additional); `default_iam_role_arn`; `log_exports`; `depends_on` the audit log groups; `lifecycle.ignore_changes = [db_name, admin_username]`; `common_data_tags` (FR-001, FR-002, FR-013–FR-015). In namespace.tf.
+- [X] T018 Create `aws_redshiftserverless_workgroup.this`. Set `base_capacity` or the `price_performance_target` block (exclusive), `max_capacity`, `port`, `track_name`, `publicly_accessible`, `enhanced_vpc_routing`, `subnet_ids`, `security_group_ids`, and one `config_parameter` per key of the full map; add `lifecycle.replace_triggered_by` on the namespace ID (FR-003–FR-005, FR-009, FR-010, FR-030). In workgroup.tf.
+- [X] T019 Add `aws_redshiftserverless_usage_limit.this` per effective usage limit (`resource_arn` = workgroup ARN) (FR-037), `aws_redshiftserverless_endpoint_access.this` per `endpoint_access` entry (FR-011), and `aws_redshiftserverless_snapshot.manual` per `backup_config.manual_snapshots` entry, in workgroup.tf
 
 ### Warehouse operations Lambda
 
-- [ ] T020 [P] Implement functions/warehouse_ops/handler.py per modules.md §3.1:
+- [X] T020 [P] Implement functions/warehouse_ops/handler.py per modules.md §3.1:
   - Dispatch on `tf.action`.
   - **create**: restore (`RestoreFromSnapshot`/`RestoreFromRecoveryPoint` with `manageAdminPassword = true` and the KMS key), wait for `AVAILABLE` and resume if already `RESTORING`, then re-apply `expected` through `UpdateNamespace`.
   - Schedules: `CreateScheduledAction` with a `createSnapshot` target (name prefix, retention).
@@ -88,7 +88,7 @@ optional access features
   - **update**: diff schedules by label, register or deregister the catalog, ignore `restore_from`.
   - **delete**: raise `DeletionProtected` when protected; otherwise final snapshot `<ns>-final-<UTC yyyymmddhhmmss>` and wait, then delete schedules and deregister.
   - JSON logging; no secrets in the result.
-- [ ] T021 [P] Write pytest unit tests with botocore Stubber covering:
+- [X] T021 [P] Write pytest unit tests with botocore Stubber covering:
   - each action
   - protection raises on delete
   - `restore_from` ignored on update
@@ -97,11 +97,11 @@ optional access features
   - no final snapshot for Ephemeral
 
   In functions/warehouse_ops/tests/test_handler.py
-- [ ] T022 Package and deploy the operations Lambda: `data.archive_file.warehouse_ops` → `.build/warehouse_ops.zip`, and `aws_lambda_function.warehouse_ops` (python3.13, arm64, 256 MB, 900 s, KMS env, its log group, its role). Add `aws_lambda_invocation.warehouse_ops` (`lifecycle_scope = "CRUD"`, input per modules.md §3.1 including `deletion_protection`, `depends_on` the workgroup, `lifecycle.replace_triggered_by` on the namespace ID). All gated by `local.create_warehouse_ops` (FR-026–FR-029). In operations.tf.
+- [X] T022 Package and deploy the operations Lambda: `data.archive_file.warehouse_ops` → `.build/warehouse_ops.zip`, and `aws_lambda_function.warehouse_ops` (python3.13, arm64, 256 MB, 900 s, KMS env, its log group, its role). Add `aws_lambda_invocation.warehouse_ops` (`lifecycle_scope = "CRUD"`, input per modules.md §3.1 including `deletion_protection`, `depends_on` the workgroup, `lifecycle.replace_triggered_by` on the namespace ID). All gated by `local.create_warehouse_ops` (FR-026–FR-029). In operations.tf.
 
 ### SQL executor Lambda
 
-- [ ] T023 [P] Implement SQL rendering in functions/sql_executor/render.py:
+- [X] T023 [P] Implement SQL rendering in functions/sql_executor/render.py:
   - quoted identifiers validated against `^[A-Za-z_][A-Za-z0-9_$]{0,126}$`
   - roles, users (`PASSWORD DISABLE`), groups, grants
   - `CREATE IDENTITY PROVIDER ... TYPE AWSIDC` and IdC group roles
@@ -110,19 +110,19 @@ optional access features
   - matching DROP statements
   - covers every object type declared in `database_config` (FR-016)
   - redaction of literals for logging
-- [ ] T024 [P] Implement reconciliation in functions/sql_executor/reconcile.py:
+- [X] T024 [P] Implement reconciliation in functions/sql_executor/reconcile.py:
   - Read actual state (`svv_user_info`, `svv_roles`, `svv_role_grants`, `svv_relation_privileges`, `svv_datashares`, `svv_external_schemas`, identity providers) and the ledger `module_admin.managed_objects`.
   - Compute create (declared − ledger), drop (ledger − declared) and repair (declared ∩ ledger with drift).
   - Never touch objects outside the ledger (spec Clarifications Q2, FR-022).
   - Order statements by dependency.
-- [ ] T025 Implement functions/sql_executor/handler.py:
+- [X] T025 Implement functions/sql_executor/handler.py:
   - CRUD dispatch.
   - Bootstrap with the admin secret when the ledger is missing: create role `module_admin`, `GRANT ROLE sys:superuser TO ROLE module_admin`, create schema `module_admin` and the ledger table, record the bootstrap (research.md R2).
   - Then use IAM auth through the Data API (`BatchExecuteStatement`, `DescribeStatement` polling, `GetStatementResult`).
   - Run one batch and update the ledger.
   - **delete** drops ledger objects in reverse order.
   - Errors use the `ReconcileFailed: statement #i "<redacted>" failed: <error>` format (FR-023, FR-025).
-- [ ] T026 Write pytest unit tests covering:
+- [X] T026 Write pytest unit tests covering:
   - rendering and quoting, including rejection of invalid identifiers
   - redaction
   - reconcile create/repair/drop
@@ -135,9 +135,9 @@ optional access features
   In functions/sql_executor/tests/
 ### Optional access features (inputs to the SQL executor)
 
-- [ ] T027 [P] Create `aws_redshift_idc_application.this` (`idc_instance_arn`, `identity_namespace`, display name, IdC IAM role with Redshift trust) and pass its `idc_managed_application_arn` and role ARN into the SQL executor input. Add the precondition that `enabled` requires `instance_arn` (FR-017). In identity.tf.
-- [ ] T028 [P] Create `aws_redshift_data_share_authorization` for produced shares with account consumers, `aws_redshift_data_share_consumer_association` for consumed shares, and `aws_redshift_authentication_profile` per `authentication_profiles` entry (FR-018, FR-019), in sharing.tf
-- [ ] T029 [P] For each `s3tables_config.namespaces` entry:
+- [X] T027 [P] Create `aws_redshift_idc_application.this` (`idc_instance_arn`, `identity_namespace`, display name, IdC IAM role with Redshift trust) and pass its `idc_managed_application_arn` and role ARN into the SQL executor input. Add the precondition that `enabled` requires `instance_arn` (FR-017). In identity.tf.
+- [X] T028 [P] Create `aws_redshift_data_share_authorization` for produced shares with account consumers, `aws_redshift_data_share_consumer_association` for consumed shares, and `aws_redshift_authentication_profile` per `authentication_profiles` entry (FR-018, FR-019), in sharing.tf
+- [X] T029 [P] For each `s3tables_config.namespaces` entry:
   - Create a resource link `aws_glue_catalog_database` (`target_database { catalog_id = "<account>:s3tablescatalog/<bucket>", database_name = namespace }`).
   - Grant the workload role Lake Formation `DESCRIBE` on the link, and `DESCRIBE`/`SELECT` on the target tables (`catalog_id` = the S3 Tables catalog).
   - Add a read-only IAM policy (`glue:GetCatalog`, `GetDatabase`, `GetTable(s)` on link and target ARNs; `lakeformation:GetDataAccess`) attached to the workload role.
@@ -146,10 +146,10 @@ optional access features
 
 ### SQL executor packaging and wiring
 
-- [ ] T030 Package and deploy the SQL executor: `data.archive_file.sql_executor`, `aws_lambda_function.sql_executor` (python3.13, arm64, 256 MB, 900 s), and `aws_lambda_invocation.sql_reconcile` (`lifecycle_scope = "CRUD"`, input per modules.md §3.2 including `declaration_hash`, `depends_on` `aws_lambda_invocation.warehouse_ops` when it exists, `lifecycle.replace_triggered_by` on the namespace ID). Gate it with `local.create_sql_executor`. For `method = "provider"`/`"none"`, expose rendered statements through `local.rendered_sql` instead (FR-024). In sql.tf.
-- [ ] T031 Add the precondition that `sql_execution_config.method = "data_api"` requires the managed admin password, with a message pointing to `method = "none"`, in sql.tf
+- [X] T030 Package and deploy the SQL executor: `data.archive_file.sql_executor`, `aws_lambda_function.sql_executor` (python3.13, arm64, 256 MB, 900 s), and `aws_lambda_invocation.sql_reconcile` (`lifecycle_scope = "CRUD"`, input per modules.md §3.2 including `declaration_hash`, `depends_on` `aws_lambda_invocation.warehouse_ops` when it exists, `lifecycle.replace_triggered_by` on the namespace ID). Gate it with `local.create_sql_executor`. For `method = "provider"`/`"none"`, expose rendered statements through `local.rendered_sql` instead (FR-024). In sql.tf.
+- [X] T031 Add the precondition that `sql_execution_config.method = "data_api"` requires the managed admin password, with a message pointing to `method = "none"`, in sql.tf
 
-- [ ] T032 Run `make check` and `make test-functions` (compute & data checkpoint)
+- [X] T032 Run `make check` and `make test-functions` (compute & data checkpoint)
 
 **Checkpoint**: The warehouse, Lambdas and optional access features validate, and the unit tests
 pass
@@ -162,13 +162,13 @@ pass
 
 **Dependencies**: Phase 3 complete
 
-- [ ] T033 [P] Create `aws_route53_record.stable` (CNAME, `stable_dns_config.ttl`, record = `record_name` or `namespace_name`, value = workgroup endpoint address) and `aws_redshiftserverless_custom_domain_association.this` when `certificate_arn` is set. Add the precondition that `enabled` requires `zone_id` (FR-032, FR-033). In dns.tf.
-- [ ] T034 [P] Add CloudWatch alarms per plan.md Alarms to the existing SNS topic, gated by the effective alarms setting (FR-035): `ComputeCapacity`, `QueriesQueued`, `UsageLimitAvailable`, `QueriesFailed`, namespace storage, and Lambda `Errors` per function; plus an `aws_cloudwatch_event_rule` and target sending Redshift Serverless platform events for this namespace and workgroup to the topic. In alarms.tf.
-- [ ] T035 [P] Extend the cost-estimation submodule with the inputs and breakdown keys in modules.md §4 (RPU-hours from base RPU × assumed hours, managed storage, snapshots, secret, Lambda, logs, Route 53) using the Pricing API, in modules/cost-estimation/main.tf, modules/cost-estimation/variables.tf and modules/cost-estimation/outputs.tf
-- [ ] T036 Pass the new cost inputs (environment-derived assumed hours, base RPU, counts) to `module.pricing` (FR-038), in cost-estimation.tf
-- [ ] T037 Add the outputs in modules.md §2, including the structured `connection_info`, `rendered_sql` and `s3tables_external_schemas`. No secret values; every output safe when `enabled = false` (FR-040, FR-041). In outputs.tf.
-- [ ] T038 Regenerate the deployer submodule with the `generate-deployer-module` skill so the policy covers every resource in architecture.md §2, Lambda invoke, `iam:PassRole` for module roles, Lake Formation and Glue resource-link actions (FR-042). Keep the AWS provider constraint at `>= 6.28` (set in T001) after regenerating. In modules/deployer/.
-- [ ] T039 Run `make check` (application tier checkpoint)
+- [X] T033 [P] Create `aws_route53_record.stable` (CNAME, `stable_dns_config.ttl`, record = `record_name` or `namespace_name`, value = workgroup endpoint address) and `aws_redshiftserverless_custom_domain_association.this` when `certificate_arn` is set. Add the precondition that `enabled` requires `zone_id` (FR-032, FR-033). In dns.tf.
+- [X] T034 [P] Add CloudWatch alarms per plan.md Alarms to the existing SNS topic, gated by the effective alarms setting (FR-035): `ComputeCapacity`, `QueriesQueued`, `UsageLimitAvailable`, `QueriesFailed`, namespace storage, and Lambda `Errors` per function; plus an `aws_cloudwatch_event_rule` and target sending Redshift Serverless platform events for this namespace and workgroup to the topic. In alarms.tf.
+- [X] T035 [P] Extend the cost-estimation submodule with the inputs and breakdown keys in modules.md §4 (RPU-hours from base RPU × assumed hours, managed storage, snapshots, secret, Lambda, logs, Route 53) using the Pricing API, in modules/cost-estimation/main.tf, modules/cost-estimation/variables.tf and modules/cost-estimation/outputs.tf
+- [X] T036 Pass the new cost inputs (environment-derived assumed hours, base RPU, counts) to `module.pricing` (FR-038), in cost-estimation.tf
+- [X] T037 Add the outputs in modules.md §2, including the structured `connection_info`, `rendered_sql` and `s3tables_external_schemas`. No secret values; every output safe when `enabled = false` (FR-040, FR-041). In outputs.tf.
+- [X] T038 Regenerate the deployer submodule with the `generate-deployer-module` skill so the policy covers every resource in architecture.md §2, Lambda invoke, `iam:PassRole` for module roles, Lake Formation and Glue resource-link actions (FR-042). Keep the AWS provider constraint at `>= 6.28` (set in T001) after regenerating. In modules/deployer/.
+- [X] T039 Run `make check` (application tier checkpoint)
 
 **Checkpoint**: The complete module validates
 
@@ -180,8 +180,8 @@ pass
 
 **Dependencies**: Phase 4 complete
 
-- [ ] T040 [P] Update the defaults example to pass only `name_prefix`, `environment_type = "Development"` and tags (subnets and security groups through NetworkTags), with outputs for `connection_info`, in examples/defaults/main.tf, examples/defaults/variables.tf, examples/defaults/outputs.tf and examples/defaults/terraform.auto.tfvars
-- [ ] T041 [P] Update the complete example to exercise every FR. It needs S3 Tables fixtures (table bucket, namespace, table) and an optional hosted zone for the stable name, created inside the example and not by the module:
+- [X] T040 [P] Update the defaults example to pass only `name_prefix`, `environment_type = "Development"` and tags (subnets and security groups through NetworkTags), with outputs for `connection_info`, in examples/defaults/main.tf, examples/defaults/variables.tf, examples/defaults/outputs.tf and examples/defaults/terraform.auto.tfvars
+- [X] T041 [P] Update the complete example to exercise every FR. It needs S3 Tables fixtures (table bucket, namespace, table) and an optional hosted zone for the stable name, created inside the example and not by the module:
   - `serverless_config` with price-performance target
   - usage limits
   - endpoint access
@@ -194,13 +194,13 @@ pass
   - `deletion_protection`
 
   In examples/complete/main.tf, examples/complete/variables.tf, examples/complete/outputs.tf and examples/complete/terraform.auto.tfvars.
-- [ ] T042 [P] Add plan-only Terratest cases:
+- [X] T042 [P] Add plan-only Terratest cases:
   - `enabled = false` → 0 resources
   - per environment type, the planned usage-limit `breach_action` matches the plan.md table (Baseline `deactivate`, UAT and Production `emit-metric`)
   - each validation failure: MissionCritical, DNS without zone, IdC without instance, invalid RPU, base and price-performance together, two restore sources, `data_api` with write-only password, no security group found
 
   In test/validation_test.go
-- [ ] T043 Extend test/defaults_test.go:
+- [X] T043 Extend test/defaults_test.go:
   - assert namespace, workgroup, log groups and usage limit exist
   - second plan has no changes
   - a Data API `select 1` succeeds
@@ -209,7 +209,7 @@ pass
   - every module resource carries the common tags and data storage resources carry the data tags
   - with `max_query_execution_time = 60`, a query designed to run longer is cancelled
   - destroy takes a final snapshot (Development)
-- [ ] T044 Extend test/complete_test.go:
+- [X] T044 Extend test/complete_test.go:
   - declared role reads an S3 Tables table and is denied outside scope
   - reconciliation of the complete declaration finishes within 5 minutes, and a repeat apply runs no data-changing statements
   - a hand-created user survives a re-apply
@@ -219,11 +219,11 @@ pass
   - restore from that final snapshot into a new instance succeeds, and KMS key, roles and log exports persist (closes beads `awsrs-mpg`, research.md R3)
   - verifies the `sys:superuser` grant bootstrap (research.md R2)
   - renaming the namespace under deletion protection fails; without protection it takes a final snapshot first
-- [ ] T045 [P] Add a secret-leak test: apply the defaults example with `admin_password` supplied and `sql_execution_config.method = "none"`, then assert the password string is absent from the state file, the `terraform show -json` plan, all outputs and both Lambda log groups (spec Security Validation, FR-014), in test/secrets_test.go
-- [ ] T046 [P] Add an alarm delivery test: with alarms enabled, subscribe a temporary SQS queue to the alarm topic, force one alarm to `ALARM` with `aws cloudwatch set-alarm-state`, and assert the message arrives within 5 minutes (spec SLO Alerting, FR-035), in test/alarms_test.go
-- [ ] T047 [P] Add gated optional-feature tests that skip with a clear message when their prerequisites are absent: Identity Center (requires `TEST_IDC_INSTANCE_ARN`; a mapped group's member receives the mapped role) and catalog registration (registration status reaches `Registered`; invitation acceptance documented as a manual step per plan.md), in test/optional_features_test.go
-- [ ] T048 Update `verify-tests` and `resource-count` targets for the new tests and resource counts in Makefile
-- [ ] T049 Run `make check` and `make test-functions` (examples checkpoint; apply tests in T056)
+- [X] T045 [P] Add a secret-leak test: apply the defaults example with `admin_password` supplied and `sql_execution_config.method = "none"`, then assert the password string is absent from the state file, the `terraform show -json` plan, all outputs and both Lambda log groups (spec Security Validation, FR-014), in test/secrets_test.go
+- [X] T046 [P] Add an alarm delivery test: with alarms enabled, subscribe a temporary SQS queue to the alarm topic, force one alarm to `ALARM` with `aws cloudwatch set-alarm-state`, and assert the message arrives within 5 minutes (spec SLO Alerting, FR-035), in test/alarms_test.go
+- [X] T047 [P] Add gated optional-feature tests that skip with a clear message when their prerequisites are absent: Identity Center (requires `TEST_IDC_INSTANCE_ARN`; a mapped group's member receives the mapped role) and catalog registration (registration status reaches `Registered`; invitation acceptance documented as a manual step per plan.md), in test/optional_features_test.go
+- [X] T048 Update `verify-tests` and `resource-count` targets for the new tests and resource counts in Makefile
+- [X] T049 Run `make check` and `make test-functions` (examples checkpoint; apply tests in T056)
 
 **Checkpoint**: Examples validate; plan-only and unit tests pass
 
@@ -233,7 +233,7 @@ pass
 
 **Purpose**: Documentation, security scanning and end-to-end validation
 
-- [ ] T050 [P] Rewrite README.md usage and feature sections. Cover:
+- [X] T050 [P] Rewrite README.md usage and feature sections. Cover:
   - defaults and complete examples
   - environment table (MissionCritical not yet supported)
   - required network rules (inbound 5439, outbound 443 to the S3 prefix list, S3 gateway endpoint)
@@ -242,11 +242,11 @@ pass
   - SQL execution methods and the `module_admin` bootstrap
   - optional features (stable DNS, IdC, catalog, S3 Tables)
   - known AWS behaviours from spec.md Notes
-- [ ] T051 [P] Document the Lambda functions (inputs, results, ledger, permissions, troubleshooting) in functions/README.md
-- [ ] T052 [P] Add inline Checkov suppressions with justifications for Lambda not in a VPC and no DLQ (synchronous invocation) in operations.tf and sql.tf
-- [ ] T053 Clarify the NetworkTags lookup exception in the Terraform style guide (principles v1.1.0 follow-up) in AGENTS.md
-- [ ] T054 Run `make pre-commit` (format, validate, lint, docs; regenerates terraform-docs sections in README.md and submodule READMEs)
-- [ ] T055 Run Checkov locally on the repository root and fix or justify every HIGH or CRITICAL finding
+- [X] T051 [P] Document the Lambda functions (inputs, results, ledger, permissions, troubleshooting) in functions/README.md
+- [X] T052 [P] Add inline Checkov suppressions with justifications for Lambda not in a VPC and no DLQ (synchronous invocation) in operations.tf and sql.tf
+- [X] T053 Clarify the NetworkTags lookup exception in the Terraform style guide (principles v1.1.0 follow-up) in AGENTS.md
+- [X] T054 Run `make pre-commit` (format, validate, lint, docs; regenerates terraform-docs sections in README.md and submodule READMEs)
+- [X] T055 Run Checkov locally on the repository root and fix or justify every HIGH or CRITICAL finding
 - [ ] T056 With user approval and an AWS session (creates billable resources), run `make test` (Terratest apply tests for both examples) while assuming the role created from the generated deployer policy, so the policy is proven sufficient for deploy and destroy (spec Security Validation), then `make destroy-examples`
 - [ ] T057 Walk through quickstart.md sections 2–5 against the deployed complete example and correct any step that differs
 - [ ] T058 Run `make validate` (final gate before push)
