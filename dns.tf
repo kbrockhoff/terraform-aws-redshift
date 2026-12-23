@@ -15,7 +15,7 @@ resource "aws_route53_record" "stable" {
 
 # With a certificate for the stable name, TLS verifies against it instead of the AWS endpoint name
 resource "aws_redshiftserverless_custom_domain_association" "this" {
-  count = local.dns_enabled && var.stable_dns_config.certificate_arn != null ? 1 : 0
+  count = local.create_custom_domain ? 1 : 0
 
   workgroup_name                = aws_redshiftserverless_workgroup.this[0].workgroup_name
   custom_domain_name            = aws_route53_record.stable[0].fqdn

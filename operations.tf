@@ -83,10 +83,15 @@ resource "aws_lambda_invocation" "warehouse_ops" {
     }
   })
 
+  # Runs after every other workgroup operation and before the usage limits, and waits for the
+  # workgroup to settle first, in apply and in destroy order (see workgroup.tf)
   depends_on = [
     aws_redshiftserverless_workgroup.this,
     aws_iam_role_policy.warehouse_ops,
     aws_iam_role_policy.snapshot_scheduler,
+    aws_redshiftserverless_endpoint_access.this,
+    aws_redshiftserverless_custom_domain_association.this,
+    aws_redshiftserverless_snapshot.manual,
   ]
 
   lifecycle {

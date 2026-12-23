@@ -267,12 +267,18 @@ locals {
   sql_executor_function_name  = "${local.namespace_name}-sql-executor"
   warehouse_ops_function_name = "${local.namespace_name}-warehouse-ops"
 
-  create_sql_executor = var.enabled && var.sql_execution_config.method == "data_api" && local.has_declaration
+  create_sql_executor  = var.enabled && var.sql_execution_config.method == "data_api" && local.has_declaration
+  create_custom_domain = local.dns_enabled && var.stable_dns_config.certificate_arn != null
+  # warehouse_ops also gates workgroup operations against the usage limits (see workgroup.tf),
+  # so it exists whenever there is such an operation to protect
   create_warehouse_ops = var.enabled && (
     var.backup_config.restore_from != null ||
     length(local.snapshot_schedules) > 0 ||
     local.final_snapshot ||
     local.deletion_protection ||
-    local.catalog_enabled
+    local.catalog_enabled ||
+    length(var.endpoint_access) > 0 ||
+    local.create_custom_domain ||
+    length(var.backup_config.manual_snapshots) > 0
   )
 }

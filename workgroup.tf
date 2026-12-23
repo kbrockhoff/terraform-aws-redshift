@@ -70,9 +70,11 @@ resource "aws_redshiftserverless_usage_limit" "this" {
   period        = each.value.period
   breach_action = each.value.breach_action
 
-  # Creating a usage limit puts the workgroup in MODIFYING for about a minute after the call
-  # returns, and Redshift rejects endpoint, domain, snapshot and Data API calls meanwhile. Usage
-  # limits are therefore created after everything else that operates on the workgroup.
+  # Creating or deleting a usage limit puts the workgroup in MODIFYING for about a minute after
+  # the call returns, and Redshift rejects endpoint, domain, snapshot and Data API calls
+  # meanwhile. Usage limits are created last and destroyed first, and the warehouse_ops
+  # invocation between them and the other workgroup operations waits for the workgroup to settle
+  # (the SQL executor retries its Data API calls while the workgroup is busy).
   depends_on = [
     aws_redshiftserverless_endpoint_access.this,
     aws_redshiftserverless_custom_domain_association.this,
