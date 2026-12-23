@@ -69,6 +69,13 @@ def workgroup_response(status="AVAILABLE"):
     return {"workgroup": {"workgroupName": WG, "status": status}}
 
 
+def expect_settled(rs_stub):
+    """Every action except a refused delete first waits for two AVAILABLE readings."""
+    for _ in range(2):
+        rs_stub.add_response("get_namespace", namespace_response(), {"namespaceName": NS})
+        rs_stub.add_response("get_workgroup", workgroup_response(), {"workgroupName": WG})
+
+
 def expect_create_schedule(rs_stub, label="daily", cron="0 3 * * ? *", retention=7):
     rs_stub.add_response("create_scheduled_action", {"scheduledAction": {}}, {
         "scheduledActionName": f"{NS}-{label}",
@@ -85,8 +92,10 @@ def expect_create_schedule(rs_stub, label="daily", cron="0 3 * * ? *", retention
 
 def test_create_without_restore_creates_schedules(clients):
     rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
     expect_create_schedule(rs_stub)
 
+    expect_settled(rs_stub)
     result = handler.handle(event("create", base_input()), rs, redshift, sleep=no_sleep)
 
     assert result == {"restored_from": None, "schedules": [f"{NS}-daily"],
@@ -95,6 +104,7 @@ def test_create_without_restore_creates_schedules(clients):
 
 def test_create_with_snapshot_restores_waits_and_reapplies_expected(clients):
     rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
     inp = base_input(restore_from={"snapshot_name": "acme-prod-final-20261201000000"}, schedules=[])
     rs_stub.add_response("get_namespace", namespace_response(), {"namespaceName": NS})
     rs_stub.add_response("restore_from_snapshot", {"namespace": {}}, {
@@ -115,6 +125,7 @@ def test_create_with_snapshot_restores_waits_and_reapplies_expected(clients):
     })
     rs_stub.add_response("get_namespace", namespace_response(), {"namespaceName": NS})
 
+    expect_settled(rs_stub)
     result = handler.handle(event("create", inp), rs, redshift, sleep=no_sleep)
 
     assert result["restored_from"] == "acme-prod-final-20261201000000"
@@ -122,11 +133,13 @@ def test_create_with_snapshot_restores_waits_and_reapplies_expected(clients):
 
 def test_create_resumes_a_restore_already_in_progress(clients):
     rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
     inp = base_input(restore_from={"recovery_point_id": "rp-1"}, schedules=[], expected={})
     rs_stub.add_response("get_namespace", namespace_response("MODIFYING"), {"namespaceName": NS})
     rs_stub.add_response("get_namespace", namespace_response(), {"namespaceName": NS})
     rs_stub.add_response("get_workgroup", workgroup_response(), {"workgroupName": WG})
 
+    expect_settled(rs_stub)
     result = handler.handle(event("create", inp), rs, redshift, sleep=no_sleep)
 
     assert result["restored_from"] == "rp-1"  # no second restore call was stubbed
@@ -134,12 +147,13 @@ def test_create_resumes_a_restore_already_in_progress(clients):
 
 def test_restore_timeout_gives_resume_guidance(clients):
     rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
     inp = base_input(restore_from={"recovery_point_id": "rp-1"}, schedules=[])
     rs_stub.add_response("get_namespace", namespace_response(), {"namespaceName": NS})
     rs_stub.add_response("restore_from_recovery_point", {}, {
         "namespaceName": NS, "workgroupName": WG, "recoveryPointId": "rp-1"})
     rs_stub.add_response("get_namespace", namespace_response("MODIFYING"), {"namespaceName": NS})
-    ticks = iter([0, 10_000])
+    ticks = iter([0, 0, 0, 10_000])  # settle wait: deadline and one check; restore: start, timeout
 
     with pytest.raises(handler.OperationTimeout, match="run terraform apply again"):
         handler.handle(event("create", inp), rs, redshift, sleep=no_sleep, clock=lambda: next(ticks))
@@ -147,6 +161,7 @@ def test_restore_timeout_gives_resume_guidance(clients):
 
 def test_update_ignores_restore_from_and_diffs_schedules(clients):
     rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
     prev = base_input(schedules=[
         {"label": "daily", "cron": "0 3 * * ? *", "retention_days": 7},
         {"label": "old", "cron": "0 4 * * ? *", "retention_days": 7},
@@ -165,6 +180,7 @@ def test_update_ignores_restore_from_and_diffs_schedules(clients):
     expect_create_schedule(rs_stub, "hourly", "0 * * * ? *", 7)
     rs_stub.add_response("delete_scheduled_action", {"scheduledAction": {}}, {"scheduledActionName": f"{NS}-old"})
 
+    expect_settled(rs_stub)
     result = handler.handle(event("update", inp, prev), rs, redshift, sleep=no_sleep)
 
     assert result["restored_from"] is None
@@ -179,6 +195,7 @@ def test_delete_refuses_when_protected(clients):
 
 def test_delete_takes_final_snapshot_then_removes_schedules(clients):
     rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
     name = f"{NS}-final-20261222103000"
     rs_stub.add_response("create_snapshot", {"snapshot": {}}, {
         "namespaceName": NS, "snapshotName": name, "retentionPeriod": 7, "tags": ANY})
@@ -186,6 +203,7 @@ def test_delete_takes_final_snapshot_then_removes_schedules(clients):
     rs_stub.add_response("get_snapshot", {"snapshot": {"status": "AVAILABLE"}}, {"snapshotName": name})
     rs_stub.add_response("delete_scheduled_action", {"scheduledAction": {}}, {"scheduledActionName": f"{NS}-daily"})
 
+    expect_settled(rs_stub)
     result = handler.handle(event("delete", base_input()), rs, redshift, now=NOW, sleep=no_sleep)
 
     assert result["final_snapshot_name"] == name
@@ -193,6 +211,7 @@ def test_delete_takes_final_snapshot_then_removes_schedules(clients):
 
 def test_delete_fails_when_final_snapshot_fails(clients):
     rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
     rs_stub.add_response("create_snapshot", {"snapshot": {}}, None)
     rs_stub.add_response("get_snapshot", {"snapshot": {"status": "FAILED"}}, None)
 
@@ -201,26 +220,30 @@ def test_delete_fails_when_final_snapshot_fails(clients):
 
 
 def test_ephemeral_delete_takes_no_final_snapshot(clients):
-    rs, _, redshift, _ = clients
+    rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
     inp = base_input(environment_type="Ephemeral", final_snapshot=False, schedules=[])
 
+    expect_settled(rs_stub)
     result = handler.handle(event("delete", inp), rs, redshift, sleep=no_sleep)
 
     assert result["final_snapshot_name"] is None
 
 
 def test_catalog_registration_on_create_and_deregistration_on_disable(clients):
-    rs, _, redshift, rd_stub = clients
+    rs, rs_stub, redshift, rd_stub = clients
+    for _ in range(4):  # before and after each of the two invocations
+        expect_settled(rs_stub)
     ident = {"ServerlessIdentifier": {"NamespaceIdentifier": NS, "WorkgroupIdentifier": WG}}
     rd_stub.add_response("register_namespace", {"Status": "Registering"},
                          {"NamespaceIdentifier": ident, "ConsumerIdentifiers": ["111122223333"]})
     on = base_input(schedules=[], catalog={"enabled": True, "consumer_account_id": None})
-    assert handler.handle(event("create", on), rs, redshift)["catalog_status"] == "Registering"
+    assert handler.handle(event("create", on), rs, redshift, sleep=no_sleep)["catalog_status"] == "Registering"
 
     rd_stub.add_response("deregister_namespace", {"Status": "Deregistering"},
                          {"NamespaceIdentifier": ident, "ConsumerIdentifiers": ["111122223333"]})
     off = base_input(schedules=[])
-    assert handler.handle(event("update", off, on), rs, redshift)["catalog_status"] == "NotRegistered"
+    assert handler.handle(event("update", off, on), rs, redshift, sleep=no_sleep)["catalog_status"] == "NotRegistered"
 
 
 def test_schedule_and_snapshot_names():
@@ -251,7 +274,7 @@ def test_propagation_retry_recovers_from_access_denied():
 def test_propagation_retry_gives_up_after_window():
     import pytest
     import handler as h
-    times = iter([0, 200]).__next__
+    times = iter([0, h.PROPAGATION_WINDOW_SECONDS + 1]).__next__
 
     def fn():
         raise _denied("AccessDenied")
@@ -314,3 +337,26 @@ def test_when_idle_raises_other_errors_at_once():
     with pytest.raises(Exception):
         h._when_idle(call, "x", sleep=lambda s: None, clock=lambda: 0)
     assert calls == [1]
+
+
+def test_settle_waits_for_two_available_readings(clients):
+    rs, rs_stub, _, _ = clients
+    for ns, wg in [("AVAILABLE", "MODIFYING"), ("AVAILABLE", "AVAILABLE"), ("AVAILABLE", "MODIFYING"),
+                   ("AVAILABLE", "AVAILABLE"), ("AVAILABLE", "AVAILABLE")]:
+        rs_stub.add_response("get_namespace", namespace_response(ns), {"namespaceName": NS})
+        rs_stub.add_response("get_workgroup", workgroup_response(wg), {"workgroupName": WG})
+    slept = []
+
+    handler._wait_settled(rs, NS, WG, 600, sleep=slept.append, clock=lambda: 0)
+
+    assert len(slept) == 4
+
+
+def test_settle_timeout_gives_resume_guidance(clients):
+    rs, rs_stub, _, _ = clients
+    rs_stub.add_response("get_namespace", namespace_response(), {"namespaceName": NS})
+    rs_stub.add_response("get_workgroup", workgroup_response("MODIFYING"), {"workgroupName": WG})
+    ticks = iter([0, 10_000])
+
+    with pytest.raises(handler.OperationTimeout, match="run terraform apply again"):
+        handler._wait_settled(rs, NS, WG, 600, sleep=no_sleep, clock=lambda: next(ticks))

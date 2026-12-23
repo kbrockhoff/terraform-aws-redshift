@@ -105,6 +105,29 @@ def _wait_available(rs, namespace, workgroup, timeout, sleep=time.sleep, clock=t
           f"Workgroup {workgroup}", sleep, clock)
 
 
+def _wait_settled(rs, namespace, workgroup, timeout, sleep=time.sleep, clock=time.monotonic):
+    """Wait until namespace and workgroup read AVAILABLE on two consecutive polls.
+
+    A usage limit created or deleted next to this invocation puts the workgroup in MODIFYING a
+    few seconds after its call returns. This function sits between the usage limits and the
+    other workgroup operations in the Terraform graph, so it absorbs that window in both apply
+    and destroy order.
+    """
+    deadline = clock() + timeout
+    stable = 0
+    while True:
+        ns, wg = _namespace_status(rs, namespace), _workgroup_status(rs, workgroup)
+        stable = stable + 1 if ns == "AVAILABLE" and wg == "AVAILABLE" else 0
+        if stable >= 2:
+            return
+        if clock() >= deadline:
+            raise OperationTimeout(
+                f"Namespace {namespace} ({ns}) and workgroup {workgroup} ({wg}) not AVAILABLE after "
+                f"{timeout} s. It continues in AWS; run terraform apply again once it finishes to resume."
+            )
+        sleep(POLL_SECONDS)
+
+
 # ----
 # Restore (creation only, FR-027)
 # ----
@@ -357,19 +380,26 @@ def handle(event, rs, redshift, now=None, sleep=time.sleep, clock=time.monotonic
                 f"DeletionProtected: namespace {namespace} is protected. Set "
                 "backup_config.deletion_protection = false and apply before destroying or replacing it."
             )
+        _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
         snapshot = take_final_snapshot(rs, inp, now, sleep, clock) if inp.get("final_snapshot") else None
         for sched in inp.get("schedules") or []:
             _delete_schedule(rs, schedule_name(namespace, sched["label"]))
         if (inp.get("catalog") or {}).get("enabled"):
             _deregister(redshift, inp)
+        # The final snapshot leaves the workgroup busy for a moment; settle again before
+        # Terraform deletes endpoints and the workgroup
+        _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
         return {"restored_from": None, "schedules": [], "final_snapshot_name": snapshot,
                 "catalog_status": "NotRegistered"}
 
+    _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
     restored = restore(rs, inp, sleep, clock) if action == "create" else None
     if action == "update" and prev and prev.get("restore_from") != inp.get("restore_from"):
         _log("restore_from_ignored", namespace=namespace)
     schedules = reconcile_schedules(rs, inp, prev if action == "update" else None)
     catalog = reconcile_catalog(redshift, inp, prev if action == "update" else None)
+    # Restores and schedule changes can leave the workgroup busy; settle before the usage limits
+    _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
     result = {"restored_from": restored, "schedules": schedules, "final_snapshot_name": None,
               "catalog_status": catalog}
     _log("done", action=action, namespace=namespace, result=result)
@@ -379,7 +409,7 @@ def handle(event, rs, redshift, now=None, sleep=time.sleep, clock=time.monotonic
 # A role policy created in the same apply can take a few seconds to reach IAM everywhere; the
 # function is invoked right after, so access denied errors are retried for a short window.
 ACCESS_DENIED_CODES = {"AccessDenied", "AccessDeniedException"}
-PROPAGATION_WINDOW_SECONDS = 120
+PROPAGATION_WINDOW_SECONDS = 300
 PROPAGATION_RETRY_SECONDS = 10
 
 

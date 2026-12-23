@@ -15,7 +15,9 @@ with the module key, and never log secret values or SQL literals (statements are
 
 Reconciles the declared database objects (`database_config` and Identity Center group mappings)
 through the Redshift Data API. Created only when `sql_execution_config.method = "data_api"`
-and something is declared.
+and something is declared. Submissions are retried for up to 10 minutes while the workgroup is
+busy (`ConflictException`, or `ValidationException: Redshift endpoint is not available` while a
+usage limit change settles).
 
 ### Input
 
@@ -69,7 +71,12 @@ secret, `kms:Decrypt` on the module and secret keys, and its own log group.
 ## warehouse_ops (`<namespace>-warehouse-ops`)
 
 Performs namespace operations Terraform resources do not cover. Created when a restore,
-snapshot schedule, final snapshot, deletion protection or catalog registration is configured.
+snapshot schedule, final snapshot, deletion protection, catalog registration, endpoint access,
+custom domain or manual snapshot is configured. It also gates the workgroup: Terraform invokes it
+after endpoint access, custom domain and manual snapshots and before the usage limits, and every
+action except a refused delete first waits for the namespace and workgroup to read `AVAILABLE` on
+two consecutive polls, so the `MODIFYING` window a usage limit opens never reaches another
+workgroup operation, in apply or destroy order.
 
 ### Input
 
@@ -113,6 +120,8 @@ group.
 | `DeletionProtected` on destroy or rename | Set `backup_config.deletion_protection = false`, apply, then destroy or rename. |
 | `OperationTimeout ... run terraform apply again` | A restore or snapshot outlasted the 15-minute Lambda limit. It continues in AWS; the next apply resumes it. |
 | `ReconcileFailed: statement #N "..." failed: ...` | A declared object conflicts with the database (for example a grant on a missing table). Fix the declaration or the database and apply again; earlier batches stay applied. |
+| `OperationTimeout ... not AVAILABLE after 600 s` | The workgroup stayed busy for 10 minutes (a long modification in progress). Apply again once it is `AVAILABLE`. |
+| `AccessDenied` that clears on a second apply | A role policy created in the same apply had not reached IAM; both functions retry access denied errors for 5 minutes, which covers almost every case. |
 | `ReconcileFailed` mentioning the admin secret | The bootstrap needs the Redshift-managed secret. With `admin_password` set, use `method = "none"` or `"provider"`. |
 | A hand-altered declared user was not repaired | Reconciliation runs only when the input changes; any declaration change triggers it. |
 | Final snapshot `ended FAILED` | The namespace was kept. Check the snapshot in the console, delete it, and destroy again. |

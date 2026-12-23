@@ -28,6 +28,10 @@ LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 POLL_SECONDS = float(os.environ.get("POLL_SECONDS", "1"))
 STATEMENT_TIMEOUT_SECONDS = int(os.environ.get("STATEMENT_TIMEOUT_SECONDS", "600"))
 BATCH_LIMIT = 40  # BatchExecuteStatement accepts at most 40 statements
+# A usage limit created or deleted in the same apply leaves the workgroup MODIFYING for about a
+# minute; the Data API rejects submissions meanwhile ("Redshift endpoint is not available")
+WORKGROUP_BUSY_SECONDS = int(os.environ.get("WORKGROUP_BUSY_SECONDS", "600"))
+WORKGROUP_BUSY_RETRY_SECONDS = 10
 
 LEDGER = "module_admin.managed_objects"
 LEDGER_EXISTS_SQL = (
@@ -68,6 +72,18 @@ class DataApi:
             target["SecretArn"] = self.secret_arn
         return target
 
+    def _submit(self, call, **kwargs):
+        """Submit a statement, retrying while the workgroup is busy."""
+        deadline = self.clock() + WORKGROUP_BUSY_SECONDS
+        while True:
+            try:
+                return call(**kwargs, **self._target())["Id"]
+            except ClientError as err:
+                if not _workgroup_busy(err) or self.clock() >= deadline:
+                    raise
+                _log("workgroup_busy_retry", message=str(err)[:300])
+                self.sleep(WORKGROUP_BUSY_RETRY_SECONDS)
+
     def _wait(self, statement_id):
         deadline = self.clock() + STATEMENT_TIMEOUT_SECONDS
         while True:
@@ -81,7 +97,7 @@ class DataApi:
 
     def query(self, sql):
         """Run one read statement and return its rows as lists of strings (None for NULL)."""
-        statement_id = self.client.execute_statement(Sql=sql, **self._target())["Id"]
+        statement_id = self._submit(self.client.execute_statement, Sql=sql)
         desc = self._wait(statement_id)
         if desc["Status"] != "FINISHED":
             raise ReconcileFailed(f'ReconcileFailed: query "{redact(sql)}" failed: {desc.get("Error")}')
@@ -107,9 +123,9 @@ class DataApi:
 
     def _run_batch(self, sqls):
         if len(sqls) == 1:
-            statement_id = self.client.execute_statement(Sql=sqls[0], **self._target())["Id"]
+            statement_id = self._submit(self.client.execute_statement, Sql=sqls[0])
         else:
-            statement_id = self.client.batch_execute_statement(Sqls=sqls, **self._target())["Id"]
+            statement_id = self._submit(self.client.batch_execute_statement, Sqls=sqls)
         desc = self._wait(statement_id)
         if desc["Status"] == "FINISHED":
             self.executed += len(sqls)
@@ -121,6 +137,12 @@ class DataApi:
                 break
         index = self.executed + failed + 1
         raise ReconcileFailed(f'ReconcileFailed: statement #{index} "{redact(sqls[failed])}" failed: {error}')
+
+
+def _workgroup_busy(err):
+    code = err.response.get("Error", {}).get("Code")
+    message = err.response.get("Error", {}).get("Message", "")
+    return code == "ConflictException" or (code == "ValidationException" and "not available" in message)
 
 
 def _field(field):
@@ -235,7 +257,7 @@ def handle(event, data_client, sleep=time.sleep, clock=time.monotonic):
 # A role policy created in the same apply can take a few seconds to reach IAM everywhere; the
 # function is invoked right after, so access denied errors are retried for a short window.
 ACCESS_DENIED_CODES = {"AccessDenied", "AccessDeniedException"}
-PROPAGATION_WINDOW_SECONDS = 120
+PROPAGATION_WINDOW_SECONDS = 300
 PROPAGATION_RETRY_SECONDS = 10
 
 

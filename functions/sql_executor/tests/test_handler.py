@@ -188,7 +188,7 @@ def test_propagation_retry_recovers_from_access_denied():
 def test_propagation_retry_gives_up_after_window():
     import pytest
     import handler as h
-    times = iter([0, 200]).__next__
+    times = iter([0, h.PROPAGATION_WINDOW_SECONDS + 1]).__next__
 
     def fn():
         raise _denied("AccessDenied")
@@ -209,3 +209,43 @@ def test_propagation_retry_does_not_retry_other_errors():
     with pytest.raises(Exception):
         h.with_propagation_retry(fn, sleep=lambda s: None, clock=lambda: 0)
     assert calls == [1]
+
+
+def _client_error(code, message):
+    from botocore.exceptions import ClientError
+    return ClientError({"Error": {"Code": code, "Message": message}}, "ExecuteStatement")
+
+
+def test_submit_retries_while_workgroup_busy():
+    calls, slept = [], []
+
+    def execute_statement(**kwargs):
+        calls.append(kwargs)
+        if len(calls) < 3:
+            raise _client_error("ValidationException", "Redshift endpoint is not available.")
+        return {"Id": "s1"}
+
+    api = handler.DataApi(None, "wg", "dev", SECRET, sleep=slept.append, clock=lambda: 0)
+    assert api._submit(execute_statement, Sql="select 1") == "s1"
+    assert len(calls) == 3 and slept == [handler.WORKGROUP_BUSY_RETRY_SECONDS] * 2
+    assert calls[0]["WorkgroupName"] == "wg" and calls[0]["SecretArn"] == SECRET
+
+
+def test_submit_gives_up_after_busy_window():
+    times = iter([0, handler.WORKGROUP_BUSY_SECONDS + 1]).__next__
+
+    def execute_statement(**kwargs):
+        raise _client_error("ConflictException", "An operation is running on the serverless workgroup.")
+
+    api = handler.DataApi(None, "wg", "dev", sleep=lambda s: None, clock=times)
+    with pytest.raises(Exception, match="operation is running"):
+        api._submit(execute_statement, Sql="select 1")
+
+
+def test_submit_does_not_retry_other_validation_errors():
+    def execute_statement(**kwargs):
+        raise _client_error("ValidationException", "Database dev does not exist.")
+
+    api = handler.DataApi(None, "wg", "dev", sleep=lambda s: pytest.fail("should not sleep"), clock=lambda: 0)
+    with pytest.raises(Exception, match="does not exist"):
+        api._submit(execute_statement, Sql="select 1")
