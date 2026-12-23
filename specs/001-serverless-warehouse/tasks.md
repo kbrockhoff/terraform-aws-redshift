@@ -248,7 +248,7 @@ pass
 - [X] T054 Run `make pre-commit` (format, validate, lint, docs; regenerates terraform-docs sections in README.md and submodule READMEs)
 - [X] T055 Run Checkov locally on the repository root and fix or justify every HIGH or CRITICAL finding
 - [ ] T056 With user approval and an AWS session (creates billable resources), run `make test` (Terratest apply tests for both examples) while assuming the role created from the generated deployer policy, so the policy is proven sufficient for deploy and destroy (spec Security Validation), then `make destroy-examples`
-- [ ] T057 Walk through quickstart.md sections 2–5 against the deployed complete example and correct any step that differs
+- [X] T057 Walk through quickstart.md sections 2–5 against the deployed complete example and correct any step that differs
 - [ ] T058 Run `make validate` (final gate before push)
 
 ---
