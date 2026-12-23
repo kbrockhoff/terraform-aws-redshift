@@ -149,6 +149,27 @@ func waitWorkgroupAvailable(t *testing.T, cfg aws.Config, workgroup string, time
 	})
 }
 
+// waitSettled waits until the namespace and workgroup both read AVAILABLE on two consecutive
+// polls, as the warehouse-ops function does. Usage limits created at the end of an apply leave
+// them busy for about a minute, and snapshots or endpoints requested meanwhile fail.
+func waitSettled(t *testing.T, cfg aws.Config, ci connectionInfo, timeout time.Duration) {
+	t.Helper()
+	rs := redshiftserverless.NewFromConfig(cfg)
+	streak := 0
+	eventually(t, timeout, 15*time.Second, "namespace and workgroup "+ci.WorkgroupName+" settled", func() bool {
+		ns, err := rs.GetNamespace(context.Background(), &redshiftserverless.GetNamespaceInput{NamespaceName: aws.String(ci.NamespaceName)})
+		require.NoError(t, err)
+		wg, err := rs.GetWorkgroup(context.Background(), &redshiftserverless.GetWorkgroupInput{WorkgroupName: aws.String(ci.WorkgroupName)})
+		require.NoError(t, err)
+		if ns.Namespace.Status == "AVAILABLE" && wg.Workgroup.Status == "AVAILABLE" {
+			streak++
+		} else {
+			streak = 0
+		}
+		return streak >= 2
+	})
+}
+
 // runSQL runs statements through the Data API in one session. With secretArn empty it
 // authenticates as the caller's IAM identity.
 func runSQL(t *testing.T, cfg aws.Config, ci connectionInfo, secretArn string, sqls ...string) sqlResult {

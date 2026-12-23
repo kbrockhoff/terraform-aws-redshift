@@ -6,7 +6,9 @@ package test
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
@@ -40,6 +42,8 @@ func TestRestoreFromSnapshot(t *testing.T) {
 		"insert into restore_marker values (42)")
 	require.Equal(t, "FINISHED", res.Status, res.Error)
 
+	// The first apply's usage limits leave the namespace busy for about a minute
+	waitSettled(t, cfg, sci, 10*time.Minute)
 	srcVars["backup_config"] = map[string]interface{}{
 		"manual_snapshots": map[string]interface{}{"seed": map[string]interface{}{"retention_days": 1}},
 	}
@@ -64,7 +68,8 @@ func TestRestoreFromSnapshot(t *testing.T) {
 	ns := out.Namespace
 	assert.Equal(t, terraform.Output(t, dst, "kms_key_arn"), aws.ToString(ns.KmsKeyId), "module key after restore")
 	assert.NotEqual(t, terraform.Output(t, src, "kms_key_arn"), aws.ToString(ns.KmsKeyId), "not the source's key")
-	assert.Contains(t, ns.IamRoles, terraform.Output(t, dst, "workload_role_arn"), "module roles after restore")
+	// AWS reports each role as IamRole(applyStatus=..., iamRoleArn=...)
+	assert.Contains(t, strings.Join(ns.IamRoles, " "), terraform.Output(t, dst, "workload_role_arn"), "module roles after restore")
 	assert.Len(t, ns.LogExports, 3, "module log exports after restore")
 
 	res = runSQL(t, cfg, dci, aws.ToString(dci.AdminSecretArn), "select id from restore_marker")

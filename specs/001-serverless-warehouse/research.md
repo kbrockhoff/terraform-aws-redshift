@@ -108,9 +108,11 @@ AutomateTheCloud/redshift_serverless).
   resumes a restore that a timed-out attempt left running, and then compares the namespace's KMS
   key, IAM roles, default role and log exports with the module's values, putting them back with
   one `UpdateNamespace` call if the restore changed them. Unit tests cover all three sources.
-- **Still to verify in an apply test** (beads `awsrs-mpg` stays open until then): whether a
-  restore actually changes the KMS key, IAM roles or log exports, and that the re-apply works.
-  The complete example test covers it, but no run has reached the restore step yet.
+- **Verified (2026-12-23, `TestRestoreFromSnapshot`)**: a manual snapshot encrypted with another
+  deployment's key restored into a new namespace once `restore_from.kms_key_arn` named that key
+  (without it, Redshift reports the key as inaccessible). Afterwards the namespace used the
+  module's key, its workload role (in sync) and all three log exports, held the source's data,
+  and a second plan was empty.
 
 ### R4. CloudWatch metrics
 

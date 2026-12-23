@@ -157,7 +157,7 @@ func TestTerraformCompleteExample(t *testing.T) {
 	ns, err := redshiftserverless.NewFromConfig(cfg).GetNamespace(ctx, &redshiftserverless.GetNamespaceInput{NamespaceName: aws.String(rci.NamespaceName)})
 	require.NoError(t, err)
 	assert.Equal(t, terraform.Output(t, restored, "kms_key_arn"), aws.ToString(ns.Namespace.KmsKeyId), "module key re-applied after restore")
-	assert.Contains(t, ns.Namespace.IamRoles, terraform.Output(t, restored, "workload_role_arn"), "roles re-applied after restore")
+	assert.Contains(t, strings.Join(ns.Namespace.IamRoles, " "), terraform.Output(t, restored, "workload_role_arn"), "roles re-applied after restore")
 	assert.Len(t, ns.Namespace.LogExports, 3, "log exports re-applied after restore")
 	res = runSQL(t, cfg, rci, aws.ToString(rci.AdminSecretArn), "select count(*) from pg_user where usename = 'report_reader'")
 	require.Equal(t, "FINISHED", res.Status, res.Error)
