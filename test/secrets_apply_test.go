@@ -60,7 +60,9 @@ func TestSuppliedPasswordNeverLeaks(t *testing.T) {
 	terraform.OutputStruct(t, opts, "log_group_names", &groups)
 	for _, fn := range []string{"sql_executor", "warehouse_ops"} {
 		if g, ok := groups[fn]; ok {
-			assert.False(t, logGroupHasEvents(t, cfg, g, startOfTime, fmt.Sprintf("%q", password)), "password in %s logs", fn)
+			found, err := logGroupHasEvents(t, cfg, g, startOfTime, fmt.Sprintf("%q", password))
+			require.NoError(t, err, "searching %s logs", fn)
+			assert.False(t, found, "password in %s logs", fn)
 		}
 	}
 }

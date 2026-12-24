@@ -86,7 +86,7 @@ optional access features
   - Schedules: `CreateScheduledAction` with a `createSnapshot` target (name prefix, retention).
   - Catalog: `RegisterNamespace` (FR-020).
   - **update**: diff schedules by label, register or deregister the catalog, ignore `restore_from`.
-  - **delete**: raise `DeletionProtected` when protected; otherwise final snapshot `<ns>-final-<UTC yyyymmddhhmmss>` and wait, then delete schedules and deregister.
+  - **delete**: delete schedules and deregister. The protection guard invocation (`guard = true`, destroyed before every other module resource) raises `DeletionProtected` when protected, otherwise takes the final snapshot `<ns>-final-<UTC yyyymmddhhmmss>` and waits (beads awsrs-m09.5, awsrs-m09.6).
   - JSON logging; no secrets in the result.
 - [X] T021 [P] Write pytest unit tests with botocore Stubber covering:
   - each action
@@ -247,7 +247,7 @@ pass
 - [X] T053 Clarify the NetworkTags lookup exception in the Terraform style guide (principles v1.1.0 follow-up) in AGENTS.md
 - [X] T054 Run `make pre-commit` (format, validate, lint, docs; regenerates terraform-docs sections in README.md and submodule READMEs)
 - [X] T055 Run Checkov locally on the repository root and fix or justify every HIGH or CRITICAL finding
-- [ ] T056 With user approval and an AWS session (creates billable resources), run `make test` (Terratest apply tests for both examples) while assuming the role created from the generated deployer policy, so the policy is proven sufficient for deploy and destroy (spec Security Validation), then `make destroy-examples`
+- [ ] T056 With user approval and an AWS session (creates billable resources), apply `test/fixtures/deployer-role` and run the apply tests (`make test-defaults`, `make test-complete`, `make test-apply RUN=TestRestoreFromSnapshot`; `make test` is plan-only) while assuming the roles created from the generated deployer policy (see the fixture header), so the policy is proven sufficient for deploy and destroy (spec Security Validation), then `make destroy-examples` and destroy the fixture
 - [X] T057 Walk through quickstart.md sections 2–5 against the deployed complete example and correct any step that differs
 - [ ] T058 Run `make validate` (final gate before push)
 
@@ -275,8 +275,9 @@ glue resource links + LF grants ────────────────
 workgroup ─> route53 record / custom domain, alarms, outputs
 ```
 
-Destroy runs in reverse: sql_reconcile → warehouse_ops (protection check, final snapshot) →
-workgroup → namespace.
+Destroy runs in reverse: protection_guard (protection check, final snapshot; depends on every
+module resource, so it goes first) → DNS and alarms → sql_reconcile (drops ledger objects) →
+warehouse_ops (schedules, catalog) → workgroup → namespace, roles, key.
 
 ### Within-Phase Sequencing
 

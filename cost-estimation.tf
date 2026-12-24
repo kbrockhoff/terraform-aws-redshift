@@ -21,6 +21,11 @@ locals {
   ) : 0
 
   cost_lambda_functions = (local.create_sql_executor ? 1 : 0) + (local.create_warehouse_ops ? 1 : 0)
+
+  # Log ingestion and storage are billed only when the module creates a log group (logs.tf)
+  cost_has_logs = var.enabled && (
+    length(var.logging_config.exports) > 0 || local.create_sql_executor || local.create_warehouse_ops
+  )
 }
 
 module "pricing" {
@@ -41,6 +46,6 @@ module "pricing" {
   redshift_snapshot_storage_gb   = var.enabled && local.keeps_snapshots ? var.cost_estimation_config.snapshot_storage_gb : 0
   secretsmanager_secret_count    = var.enabled && local.manage_admin_password ? 1 : 0
   lambda_requests_monthly        = local.cost_lambda_functions * 30
-  cloudwatch_logs_ingestion_gb   = var.enabled ? var.cost_estimation_config.log_ingestion_gb_monthly : 0
-  cloudwatch_logs_retention_days = var.enabled ? local.log_retention_days : 0
+  cloudwatch_logs_ingestion_gb   = local.cost_has_logs ? var.cost_estimation_config.log_ingestion_gb_monthly : 0
+  cloudwatch_logs_retention_days = local.cost_has_logs ? local.log_retention_days : 0
 }

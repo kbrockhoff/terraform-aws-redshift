@@ -252,13 +252,15 @@ verify-tests: ## Verify test structure and names
 	@echo "  - TestTerraformCompleteExample"
 	@echo "  - TestSuppliedPasswordNeverLeaks"
 	@echo "  - TestAlarmDelivery"
+	@echo "  - TestRestoreFromSnapshot"
 	@echo "  Gated (skip without prerequisites):"
 	@echo "  - TestIdentityCenterIntegration (TEST_IDC_INSTANCE_ARN, TEST_IDC_GROUP)"
 	@echo "  - TestCatalogRegistration (TEST_CATALOG=1)"
-	@found="$$(cd test && go test -list . | grep '^Test')" && \
+	@# -tags integration: the apply tests are behind that build tag and are not listed without it
+	@found="$$(cd test && go test -tags integration -list . | grep '^Test')" && \
 	  for t in TestEnabledFalseCreatesNothing TestUsageLimitBreachActionByEnvironment TestValidationFailures \
 	    TestTerraformDefaultsExample TestQueryTimeoutCancelsLongQuery TestTerraformCompleteExample \
-	    TestSuppliedPasswordNeverLeaks TestAlarmDelivery TestIdentityCenterIntegration TestCatalogRegistration; do \
+	    TestSuppliedPasswordNeverLeaks TestAlarmDelivery TestRestoreFromSnapshot TestIdentityCenterIntegration TestCatalogRegistration; do \
 	    echo "$$found" | grep -qx "$$t" || { echo "$(RED)✗ missing $$t$(RESET)"; exit 1; }; done && \
 	  echo "$(GREEN)✓ All expected tests found$(RESET)"
 

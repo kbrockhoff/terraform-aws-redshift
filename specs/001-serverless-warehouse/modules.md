@@ -142,9 +142,22 @@ expected {kms_key_arn, iam_roles[], default_iam_role_arn, log_exports[]} }`
 |--------|-----------|
 | create | If `restore_from` is set: restore and wait for `AVAILABLE` (timeout 840 s, then fail with resume guidance), then re-apply `expected` through `UpdateNamespace` if different. Create the schedules. `RegisterNamespace` when the catalog is enabled. |
 | update | Diff schedules (create/update/delete by label); register or deregister the catalog; ignore `restore_from`. |
-| delete | If `deletion_protection`: raise `DeletionProtected: set backup_config.deletion_protection = false and apply before destroying`. Else, if `final_snapshot`: `CreateSnapshot(<ns>-final-<yyyymmddhhmmss>, retention)` and wait. Delete the schedules; deregister. |
+| delete | Delete the schedules; deregister. The input carries `final_snapshot_by_guard = true`: the protection check and the final snapshot already ran in the guard invocation below. |
 
 **Result**: `{ restored_from, schedules: [names], final_snapshot_name, catalog_status }`
+
+**Guard input** (`aws_lambda_invocation.protection_guard`, same function):
+`{ guard = true, namespace_name, workgroup_name, deletion_protection, final_snapshot,
+final_snapshot_retention_days }`
+
+The guard depends on every other module resource, so Terraform creates it last and destroys it
+first. Destroy order: guard → DNS and alarms → `sql_executor` delete (drops ledger objects) →
+`warehouse_ops` delete (schedules, catalog) → workgroup, namespace, roles, key.
+
+| Action | Behaviour |
+|--------|-----------|
+| create/update | Nothing. |
+| delete | If `deletion_protection`: raise `DeletionProtected: set backup_config.deletion_protection = false and apply before destroying`, before any module resource is removed. Else, if `final_snapshot`: `CreateSnapshot(<ns>-final-<yyyymmddhhmmss>, retention)` and wait, while the declared objects still exist. |
 
 ### 3.2 `sql_executor`
 
@@ -175,7 +188,11 @@ declaration_hash }`
   `logs`, `dns`.
 - **`modules/deployer`**: regenerate with the `generate-deployer-module` skill / deppolicy MCP so
   the policy covers every resource in architecture.md §2, the Lambda invoke, `iam:PassRole` for
-  the module roles, Lake Formation and Glue resource-link actions.
+  the module roles, Lake Formation and Glue resource-link actions. Three policies with static
+  keys: `main` and `operations` (fixed size, under 6,144 characters at a 24 character
+  `name_prefix` and a 48 character namespace name) and `workload` (the statements that grow
+  with the mirrored policy ARN and additional role lists, plus the boundary, Route 53 and the
+  S3 Tables egress rule).
 
 ## 5. Testing Strategy
 
@@ -186,5 +203,8 @@ declaration_hash }`
 | Apply | Terratest (`examples/defaults`, `examples/complete`) | Resources exist; second plan has no changes; Data API query succeeds; declared role can read an S3 Tables table and is denied outside scope; hand-made user survives reconcile; declared user altered by hand is repaired; Production-profile destroy blocked, then succeeds with final snapshot after protection off; restore from the final snapshot works and the stable name resolves |
 | Unit | pytest + botocore Stubber | Reconcile diff (create/repair/drop/ignore undeclared), SQL rendering and quoting, redaction, bootstrap idempotence, ops handler per action including protection and restore-ignored-on-update |
 
-Apply tests create real resources and incur cost. Run them through `make test` (requires an AWS
-session) and clean up with `make destroy-examples`.
+Apply tests create real resources and incur cost. They are the `*_apply_test.go` files behind
+the `integration` build tag: run them with `make test-apply` (optionally `RUN=<regex>`),
+`make test-defaults` or `make test-complete` (requires an AWS session), and clean up with
+`make destroy-examples`. `make test` runs only the Lambda unit tests and the plan-only Terratest
+cases and creates nothing.

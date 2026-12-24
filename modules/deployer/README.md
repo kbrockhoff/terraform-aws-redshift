@@ -32,9 +32,24 @@ module "deployer" {
 
 Leave `iam_role_name` empty to only create the policies and attach `policy_arns` elsewhere.
 
-Two policies are created: `main` (Redshift Serverless, networking, data sharing, Identity
-Center and S3 Tables) and `operations` (IAM roles, Lambda functions, logs, KMS, alarms, events,
-SNS, Route 53 and the managed admin secret).
+Three policies are created, always with the same keys so `policy_arns` can be attached with
+`for_each`:
+
+- `main`: Redshift Serverless, EC2 reads and managed VPC endpoints, data sharing, Identity
+  Center and the S3 Tables catalog (Glue resource links, Lake Formation grants).
+- `operations`: the module's IAM roles, Lambda functions, logs, KMS, alarms, the EventBridge
+  rule, SNS and the managed admin secret.
+- `workload`: everything that grows with the mirrored lists or is optional: `iam:PassRole` to
+  Redshift for the workload, IdC and additional roles, attaching the allowed managed policies,
+  the permissions boundary, Route 53 for the stable name and the S3 Tables egress rule.
+
+`main` and `operations` have a fixed size and stay under the 6,144 character managed policy
+limit at the longest names (a 24 character `name_prefix` and a 48 character namespace name).
+`workload` is about 3,100 characters with 10 policy ARNs, 5 additional roles, a boundary, DNS
+and S3 Tables at those lengths; each further ARN adds about 70 characters.
+
+A role holds 10 managed policies by default, so one role can carry the policy sets of three
+deployments of this module next to nothing else.
 
 ## Mirrored parent settings
 
@@ -50,6 +65,24 @@ resources and grant optional features only when used:
 | `stable_dns_zone_id` | `stable_dns_config.zone_id` (when enabled) |
 | `idc_enabled` | `idc_config.enabled` |
 | `s3tables_enabled` | `s3tables_config.enabled` |
+
+`name` follows the parent's rule: `<name_prefix>-<name>` is at most 48 characters.
+
+### Apply order when a mirrored setting changes
+
+The deployer is applied by the platform configuration and the parent by the pipeline, so the
+two applies are separate. Order them so the pipeline always holds what both the current and the
+next parent state need:
+
+- **Adding** a feature or an ARN (enabling `idc_enabled`, `s3tables_enabled` or stable DNS,
+  adding a policy ARN or an additional role): apply the deployer first, then the parent.
+- **Removing** one: apply the parent first, while the deployer still allows the delete or
+  detach, then narrow the deployer.
+- **Replacing** A with B (another boundary, another hosted zone, swapping a policy ARN): mirror
+  both A and B in the deployer, apply the parent, and only after the parent apply finishes
+  remove A from the deployer. A single-valued input such as `workload_role_permissions_boundary`
+  or `stable_dns_zone_id` can't hold both, so pass the new value only after the parent has
+  removed the old one, or make the change in two parent applies (remove, then add).
 
 ## Permissions wider than usual
 

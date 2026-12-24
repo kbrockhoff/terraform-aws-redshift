@@ -5,7 +5,8 @@ FR-022). Objects created by hand that the module never declared are invisible to
 
     create  declared, not present in the warehouse        -> create statement, add to ledger
     adopt   declared, already present, not in the ledger  -> add to ledger only
-    repair  declared and in the ledger, but missing or drifted in the warehouse -> recreate or alter
+    repair  declared and in the ledger, but missing or drifted in the warehouse, or a ledger-trusted
+            grant whose parent object is (re)created in this run -> recreate or alter
     drop    in the ledger, no longer declared              -> drop statement (if present), remove
 """
 
@@ -36,8 +37,12 @@ STATE_QUERIES = {
 }
 
 # Kinds whose presence cannot be read cheaply. They are trusted while in the ledger; re-granting
-# is harmless because GRANT is idempotent in Redshift.
-LEDGER_TRUSTED = {"grant", "s3t_usage", "datashare_all", "idc_role"}
+# is harmless because GRANT is idempotent in Redshift. (IdC roles are ordinary roles in svv_roles,
+# so their presence is read.)
+LEDGER_TRUSTED = {"grant", "s3t_usage", "datashare_all"}
+
+# Kinds whose attributes the reconciler re-checks itself (users: CONNECTION LIMIT drift)
+ATTRIBUTES_REPAIRED = {"user"}
 
 
 @dataclass
@@ -102,22 +107,70 @@ def _is_present(key, present, ledger):
     return key in present
 
 
+def _parents(key):
+    """Keys whose (re)creation silently discards this ledger-trusted object."""
+    kind, *p = key.split("|")
+    if kind == "grant":
+        parents = [f"role|{p[0]}", f"idc_role|{p[0]}"]
+        if p[1] == "datashare":
+            parents.append(f"datashare|{p[2]}")
+        elif p[1] in ("schema", "all_tables_in_schema"):
+            parents.append(f"s3t_schema|{p[2]}")
+        return parents
+    if kind == "s3t_usage":
+        return [f"s3t_schema|{p[0]}", f"role|{p[1]}", f"idc_role|{p[1]}"]
+    if kind == "datashare_all":
+        return [f"datashare|{p[0]}", f"datashare_schema|{p[0]}|{p[1]}"]
+    return []
+
+
+def _table_schema(key):
+    """datashare_table|share|schema.table -> (share, schema)."""
+    _, share, table = key.split("|", 2)
+    return share, table.split(".", 1)[0]
+
+
+def changed_attributes(previous, desired, ledger):
+    """Ledger keys declared before and now whose attributes changed, which no statement can apply."""
+    return sorted(
+        key for key in desired.keys() & previous.keys() & ledger
+        if _kind(key) not in ATTRIBUTES_REPAIRED and previous[key] != desired[key]
+    )
+
+
 def plan(desired, ledger, present, user_limits):
     """desired: {key: attrs}; ledger: {key}; present: {key}; user_limits: {user: limit}."""
     result = Plan()
+    rebuilt = set()  # keys (re)created in this run
+
+    # Switching a share's schema from ALL TABLES to listed tables: REMOVE ALL TABLES (in the drop
+    # pass) would also remove the listed tables, so they are added after it instead
+    all_dropped = {tuple(k.split("|")[1:]) for k in ledger - desired.keys() if _kind(k) == "datashare_all"}
+    deferred = {}  # (share, schema) -> [datashare_table keys]
+
+    def create(key, sql):
+        in_ledger = key in ledger
+        result.statements.append((key, sql, "repair" if in_ledger else "create"))
+        rebuilt.add(key)
+        if in_ledger:
+            result.repaired += 1
+        else:
+            result.created += 1
+            result.ledger_add.append(key)
 
     for key in sorted(desired, key=lambda k: (order_index(k), k)):
         attrs = desired[key]
-        in_ledger = key in ledger
-        if not _is_present(key, present, ledger):
-            result.statements.append((key, create_sql(key, attrs), "repair" if in_ledger else "create"))
-            if in_ledger:
-                result.repaired += 1
-            else:
-                result.created += 1
-                result.ledger_add.append(key)
+        if _kind(key) == "datashare_table" and _table_schema(key) in all_dropped:
+            deferred.setdefault(_table_schema(key), []).append(key)
             continue
-        if not in_ledger:
+        if not _is_present(key, present, ledger):
+            create(key, create_sql(key, attrs))
+            continue
+        if _kind(key) in LEDGER_TRUSTED and rebuilt.intersection(_parents(key)):
+            # the ledger row predates a parent recreated just now, which took this object with it
+            create(key, create_sql(key, attrs))
+            continue
+        if key not in ledger:
             result.ledger_add.append(key)  # adopt: declared and already there
         if _kind(key) == "user":
             user = key.split("|", 1)[1]
@@ -128,10 +181,17 @@ def plan(desired, ledger, present, user_limits):
                 result.repaired += 1
 
     for key in sorted(ledger - desired.keys(), key=lambda k: (-order_index(k), k)):
-        if _is_present(key, present, ledger):
+        kind = _kind(key)
+        covered = kind == "datashare_table" and make_key("datashare_all", *_table_schema(key)) in desired
+        if covered:
+            pass  # switched to ALL TABLES: REMOVE TABLE would take it out of the share again
+        elif _is_present(key, present, ledger):
             result.statements.append((key, drop_sql(key), "drop"))
             result.dropped += 1
         result.ledger_remove.append(key)
+        if kind == "datashare_all":
+            for table in deferred.pop(tuple(key.split("|")[1:]), []):
+                create(table, create_sql(table, desired[table]))
 
     return result
 

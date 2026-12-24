@@ -3,9 +3,12 @@
 # ----
 
 locals {
-  workload_role_name      = substr("${local.namespace_name}-workload", 0, 64)
-  sql_executor_role_name  = substr("${local.namespace_name}-sql-executor", 0, 64)
-  warehouse_ops_role_name = substr("${local.namespace_name}-warehouse-ops", 0, 64)
+  # The namespace name is at most 48 characters (var.name validation), so these fit the 64-character
+  # role name limit. Only the scheduler role can exceed it; truncated, it still starts with
+  # "<namespace>-snapshot-sche", which no other role name shares.
+  workload_role_name      = "${local.namespace_name}-workload"
+  sql_executor_role_name  = "${local.namespace_name}-sql-executor"
+  warehouse_ops_role_name = "${local.namespace_name}-warehouse-ops"
   scheduler_role_name     = substr("${local.namespace_name}-snapshot-scheduler", 0, 64)
 
   redshift_serverless_arn_prefix = "arn:${local.partition}:redshift-serverless:${local.region}:${local.account_id}"
@@ -188,6 +191,7 @@ data "aws_iam_policy_document" "warehouse_ops" {
       "redshift-serverless:GetWorkgroup",
       "redshift-serverless:RestoreFromRecoveryPoint",
       "redshift-serverless:RestoreFromSnapshot",
+      "redshift-serverless:ListTagsForResource",
       "redshift-serverless:TagResource",
       "redshift-serverless:UpdateNamespace",
       "redshift-serverless:CreateScheduledAction",
@@ -276,9 +280,24 @@ data "aws_iam_policy_document" "warehouse_ops" {
     }
   }
 
+  # After a restore, UpdateNamespace reattaches the module's IAM roles (iamRoles and
+  # defaultIamRoleArn), which passes them to Redshift Serverless
   statement {
-    sid       = "Logs"
-    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    sid       = "PassNamespaceRoles"
+    actions   = ["iam:PassRole"]
+    resources = concat([aws_iam_role.workload[0].arn], var.workload_role_config.additional_role_arns)
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["redshift-serverless.${local.dns_suffix}"]
+    }
+  }
+
+  statement {
+    sid = "Logs"
+    # FilterLogEvents finds the function's own restore_started marker, so a retried create
+    # resumes a restore instead of starting it twice
+    actions   = ["logs:CreateLogStream", "logs:FilterLogEvents", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.warehouse_ops[0].arn}:*"]
   }
 

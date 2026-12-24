@@ -423,7 +423,9 @@ code) support consumers operating under SOC 2, HIPAA, PCI DSS or GDPR.
   it disabled (the default), the warehouse has no access to managed open-table storage.
 - [ ] Changing or removing the restore source on an existing warehouse shows no change in the
   preview.
-- [ ] A declared user changed by hand in the database is restored on the next apply.
+- [ ] A declared user changed by hand in the database is restored on the next reconciliation (the
+  next apply in which the declarations or other reconciliation inputs change); an apply with no
+  such change does not run reconciliation.
 - [ ] A user created by hand (not declared) is unchanged after apply and after removing other
   declared users.
 

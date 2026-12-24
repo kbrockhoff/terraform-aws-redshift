@@ -113,13 +113,91 @@ def test_bootstrap_without_managed_secret_explains_the_alternative():
         handler.handle(event(admin_secret_arn=None), api, sleep=no_sleep)
 
 
-def test_statements_run_in_one_batch_and_the_ledger_is_updated():
+def test_statements_and_their_ledger_rows_run_in_one_batch():
     api = FakeDataApi()
     handler.handle(event(), api, sleep=no_sleep)
-    work, ledger = api.ran[0][0], api.ran[1][0]
-    assert work == ['CREATE ROLE "analyst"', 'CREATE USER "alice" PASSWORD DISABLE',
-                    'GRANT ROLE "analyst" TO "alice"']
-    assert ledger[0].startswith("INSERT INTO module_admin.managed_objects")
+    assert len(api.ran) == 1
+    work = api.ran[0][0]
+    assert work[:3] == ['CREATE ROLE "analyst"', 'CREATE USER "alice" PASSWORD DISABLE',
+                        'GRANT ROLE "analyst" TO "alice"']
+    assert work[3].startswith("INSERT INTO module_admin.managed_objects")
+    assert all(f"'{k}'" in work[3] for k in ("role|analyst", "user|alice", "user_role|alice|analyst"))
+
+
+def test_ledger_rows_commit_with_their_batch_before_a_later_failure():
+    users = {f"user_{i:02}": {"roles": [], "connection_limit": None} for i in range(45)}
+    api = FakeDataApi(fail_on='"user_44"')
+    with pytest.raises(handler.ReconcileFailed) as err:
+        handler.handle(event(declaration={"users": users}), api, sleep=no_sleep)
+    first, second = api.ran[0][0], api.ran[1][0]
+    assert len(first) == handler.BATCH_LIMIT and first[-1].startswith("INSERT INTO module_admin")
+    assert "'user|user_00'" in first[-1] and "'user|user_38'" in first[-1] and "user_39" not in first[-1]
+    assert second[0] == 'CREATE USER "user_39" PASSWORD DISABLE'
+    assert len(api.ran) == 2  # nothing ran after the failure
+    # the index counts object statements only, not the ledger INSERT of batch 1
+    assert str(err.value).startswith('ReconcileFailed: statement #45 "CREATE USER "user_44"')
+
+
+def test_non_transactional_create_is_journaled_right_after_it():
+    declaration = {"s3tables_schemas": [{"schema": "lake", "link_database": "acme_dev_sales",
+                                         "region": "us-east-1", "grant_to_roles": ["analyst"]}],
+                   "roles": {"analyst": {}}}
+    api = FakeDataApi(fail_on="GRANT USAGE")
+    with pytest.raises(handler.ReconcileFailed, match="statement #3"):
+        handler.handle(event(declaration=declaration), api, sleep=no_sleep)
+    ran = [sqls for sqls, _ in api.ran]
+    assert ran[0][0] == 'CREATE ROLE "analyst"' and "'role|analyst'" in ran[0][1]
+    assert ran[1][0].startswith('CREATE EXTERNAL SCHEMA "lake"')
+    assert ran[2] == ["INSERT INTO module_admin.managed_objects (object_key, object_type, declaration_hash) "
+                      "VALUES ('s3t_schema|lake', 's3t_schema', 'abc123')"]
+
+
+def test_failed_ledger_write_is_not_reported_as_an_object_statement():
+    api = FakeDataApi(fail_on="INSERT INTO")
+    with pytest.raises(handler.ReconcileFailed, match='^ReconcileFailed: ledger update "INSERT INTO'):
+        handler.handle(event(), api, sleep=no_sleep)
+
+
+def test_adopted_objects_are_recorded_after_the_statements():
+    present = {"role": [["analyst"]]}
+    api = FakeDataApi(present=present)
+    handler.handle(event(), api, sleep=no_sleep)
+    work, after = api.ran[0][0], api.ran[1][0]
+    assert "'role|analyst'" not in work[-1]
+    assert after == ["INSERT INTO module_admin.managed_objects (object_key, object_type, declaration_hash) "
+                     "VALUES ('role|analyst', 'role', 'abc123')"]
+
+
+def _update(declaration, prev_declaration, **extra):
+    evt = event("update", declaration=declaration, **extra)
+    prev = {k: v for k, v in evt.items() if k != "tf"}
+    evt["tf"]["prev_input"] = {**prev, "declaration": prev_declaration}
+    return evt
+
+
+S3T = {"schema": "lake", "link_database": "acme_dev_sales", "region": "us-east-1", "grant_to_roles": []}
+
+
+def test_changed_attributes_of_a_managed_object_are_refused():
+    api = FakeDataApi(ledger=["s3t_schema|lake"], present={"s3t_schema": [["lake"]]})
+    evt = _update({"s3tables_schemas": [{**S3T, "link_database": "other"}]}, {"s3tables_schemas": [S3T]})
+    with pytest.raises(handler.ReconcileFailed, match="s3t_schema\\|lake.*new name.*next"):
+        handler.handle(evt, api, sleep=no_sleep)
+    assert api.ran == []
+
+
+def test_unchanged_or_unmanaged_attributes_are_not_refused():
+    present = {"s3t_schema": [["lake"]], "user": [["alice", "UNLIMITED"]]}
+    # not in the ledger (never created by the module): nothing to refuse
+    api = FakeDataApi(present=present)
+    handler.handle(_update({"s3tables_schemas": [{**S3T, "region": "us-west-2"}]}, {"s3tables_schemas": [S3T]}),
+                   api, sleep=no_sleep)
+    # user connection limits are repaired, not refused
+    users = {"alice": {"roles": [], "connection_limit": 5}}
+    api = FakeDataApi(ledger=["user|alice"], present=present)
+    handler.handle(_update({"users": users}, {"users": {"alice": {"roles": [], "connection_limit": None}}}),
+                   api, sleep=no_sleep)
+    assert 'ALTER USER "alice" CONNECTION LIMIT 5' in api.statements()
 
 
 def test_failure_reports_statement_number_with_literals_redacted():
@@ -162,7 +240,7 @@ def test_more_than_forty_statements_are_split_into_batches():
     users = {f"user_{i}": {"roles": [], "connection_limit": None} for i in range(85)}
     api = FakeDataApi()
     handler.handle(event(declaration={"users": users}), api, sleep=no_sleep)
-    assert [len(sqls) for sqls, _ in api.ran[:3]] == [40, 40, 5]
+    assert [len(sqls) for sqls, _ in api.ran[:3]] == [40, 40, 8]  # 39 creates + their ledger INSERT per batch
 
 
 def _denied(code="AccessDeniedException"):

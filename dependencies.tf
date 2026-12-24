@@ -44,7 +44,8 @@ locals {
 }
 
 data "aws_subnet" "selected" {
-  for_each = toset(local.subnet_ids)
+  # Keyed by position: supplied subnet IDs may be unknown until apply (created in the same run)
+  for_each = { for i, id in local.subnet_ids : tostring(i) => id }
 
   id = each.value
 }

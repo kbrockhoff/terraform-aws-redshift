@@ -40,6 +40,11 @@ variable "name_prefix" {
   type = string
 }
 
+variable "name" {
+  type    = string
+  default = null
+}
+
 variable "enabled" {
   type    = bool
   default = true
@@ -122,6 +127,7 @@ module "main" {
 
   enabled                = var.enabled
   name_prefix            = var.name_prefix
+  name                   = var.name
   environment_type       = var.environment_type
   serverless_config      = var.serverless_config
   network_config         = var.network_config

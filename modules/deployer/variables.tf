@@ -56,6 +56,14 @@ variable "name" {
   description = "Mirror of the parent's name: namespace, workgroup, role and function names are <name_prefix>-<name>, or <name_prefix> when null."
   type        = string
   default     = null
+
+  # Same rule as the parent: the namespace name <name_prefix>-<name> is at most 48 characters
+  validation {
+    condition = var.name == null || can(regex(
+      "^[a-z0-9-]{3,48}$", "${var.name_prefix}-${coalesce(var.name, "x")}"
+    ))
+    error_message = "name_prefix-name must be 3 to 48 lowercase letters, digits or hyphens."
+  }
 }
 
 variable "workload_role_policy_arns" {

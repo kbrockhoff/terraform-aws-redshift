@@ -33,7 +33,7 @@ func TestTerraformCompleteExample(t *testing.T) {
 	prefix := generateTestNamePrefix("comp")
 	renamed := prefix + "-renamed"
 
-	vars := asDeployer(map[string]interface{}{
+	vars := asCompleteDeployer(map[string]interface{}{
 		"name_prefix":         prefix,
 		"environment_type":    "Production",
 		"deletion_protection": true,
@@ -47,14 +47,19 @@ func TestTerraformCompleteExample(t *testing.T) {
 	failing := expectingFailure(opts)
 
 	var keyArn string
+	destroyed := false
 	defer func() {
-		// Whatever happened, turn protection off and remove everything the test created
-		opts.Vars["deletion_protection"] = false
-		if _, err := terraform.ApplyE(t, opts); err != nil {
-			t.Logf("cleanup apply: %v", err)
-		}
-		if _, err := terraform.DestroyE(t, opts); err != nil {
-			t.Logf("cleanup destroy: %v", err)
+		// Whatever happened, turn protection off and remove everything the test created. After
+		// the test's own successful destroy there is nothing left, and an apply would
+		// re-provision the warehouse.
+		if !destroyed {
+			opts.Vars["deletion_protection"] = false
+			if _, err := terraform.ApplyE(t, opts); err != nil {
+				t.Logf("cleanup apply: %v", err)
+			}
+			if _, err := terraform.DestroyE(t, opts); err != nil {
+				t.Errorf("cleanup destroy left resources behind: %v", err)
+			}
 		}
 		deleteFinalSnapshots(t, cfg, prefix)
 		deleteFinalSnapshots(t, cfg, renamed)
@@ -138,6 +143,7 @@ func TestTerraformCompleteExample(t *testing.T) {
 
 	// Destroy succeeds with a final snapshot
 	terraform.Destroy(t, opts)
+	destroyed = true
 	snaps := finalSnapshots(t, cfg, renamed)
 	require.NotEmpty(t, snaps, "final snapshot on destroy")
 
@@ -149,7 +155,7 @@ func TestTerraformCompleteExample(t *testing.T) {
 	_, err = kc.EnableKey(ctx, &kms.EnableKeyInput{KeyId: aws.String(keyArn)})
 	require.NoError(t, err)
 
-	restored := copiedOptions(t, planFixture, asDeployer(map[string]interface{}{
+	restored := copiedOptions(t, planFixture, asCompleteDeployer(map[string]interface{}{
 		"name_prefix":      generateTestNamePrefix("rst"),
 		"environment_type": "Ephemeral",
 		"backup_config": map[string]interface{}{"restore_from": map[string]interface{}{
@@ -178,7 +184,11 @@ func maxLambdaDurationMs(t *testing.T, cfg aws.Config, group string) float64 {
 	t.Helper()
 	var max float64
 	eventually(t, 5*time.Minute, 15*time.Second, "REPORT lines in "+group, func() bool {
-		messages := filterLogEvents(t, cfg, group, startOfTime, "REPORT", 0)
+		messages, err := filterLogEvents(t, cfg, group, startOfTime, "REPORT", 0)
+		if err != nil {
+			t.Logf("not yet: %v", err)
+			return false
+		}
 		for _, m := range messages {
 			if found := lambdaDuration.FindStringSubmatch(m); found != nil {
 				if d, err := strconv.ParseFloat(found[1], 64); err == nil && d > max {

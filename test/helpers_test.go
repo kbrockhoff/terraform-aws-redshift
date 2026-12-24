@@ -53,6 +53,17 @@ func asDeployer(vars map[string]interface{}) map[string]interface{} {
 	return vars
 }
 
+// asCompleteDeployer is asDeployer for the complete example's namespaces. The deployer-role
+// fixture gives them their own role (TEST_COMPLETE_DEPLOYER_ROLE_ARN) so neither role exceeds
+// the default quota of 10 managed policies; without it, TEST_DEPLOYER_ROLE_ARN is used.
+func asCompleteDeployer(vars map[string]interface{}) map[string]interface{} {
+	if arn := os.Getenv("TEST_COMPLETE_DEPLOYER_ROLE_ARN"); arn != "" {
+		vars["deployer_role_arn"] = arn
+		return vars
+	}
+	return asDeployer(vars)
+}
+
 // expectingFailure drops retries so an expected error is reported at once.
 func expectingFailure(opts *terraform.Options) *terraform.Options {
 	c := *opts
@@ -263,15 +274,19 @@ func runSQL(t *testing.T, cfg aws.Config, ci connectionInfo, secretArn string, s
 	return res
 }
 
-// logGroupHasEvents reports whether a log group received any event since start. FilterLogEvents
-// can return empty pages with a next token while it scans streams, so every page is read.
-func logGroupHasEvents(t *testing.T, cfg aws.Config, group string, start time.Time, pattern string) bool {
+// logGroupHasEvents reports whether a log group received any matching event since start.
+// FilterLogEvents can return empty pages with a next token while it scans streams, so every
+// page is read. A failed call returns the error: inside eventually treat it as "not yet", and
+// require.NoError on it in a negative assertion so an API failure can't pass as "no events".
+func logGroupHasEvents(t *testing.T, cfg aws.Config, group string, start time.Time, pattern string) (bool, error) {
 	t.Helper()
-	return len(filterLogEvents(t, cfg, group, start, pattern, 1)) > 0
+	messages, err := filterLogEvents(t, cfg, group, start, pattern, 1)
+	return len(messages) > 0, err
 }
 
-// filterLogEvents returns up to max matching messages (all of them when max is 0).
-func filterLogEvents(t *testing.T, cfg aws.Config, group string, start time.Time, pattern string, max int) []string {
+// filterLogEvents returns up to max matching messages (all of them when max is 0), and the
+// error of the first page that failed.
+func filterLogEvents(t *testing.T, cfg aws.Config, group string, start time.Time, pattern string, max int) ([]string, error) {
 	t.Helper()
 	in := &cloudwatchlogs.FilterLogEventsInput{LogGroupName: aws.String(group), StartTime: aws.Int64(start.UnixMilli())}
 	if pattern != "" {
@@ -282,16 +297,16 @@ func filterLogEvents(t *testing.T, cfg aws.Config, group string, start time.Time
 	for pages.HasMorePages() {
 		out, err := pages.NextPage(context.Background())
 		if err != nil {
-			return messages
+			return messages, fmt.Errorf("filter log events in %s: %w", group, err)
 		}
 		for _, e := range out.Events {
 			messages = append(messages, aws.ToString(e.Message))
 			if max > 0 && len(messages) >= max {
-				return messages
+				return messages, nil
 			}
 		}
 	}
-	return messages
+	return messages, nil
 }
 
 // finalSnapshots lists snapshots the module took for a namespace on delete or replacement.

@@ -111,6 +111,23 @@ func TestValidationFailures(t *testing.T) {
 			},
 			want: "needs the Redshift-managed admin password",
 		},
+		"NameTooLong": {
+			vars: map[string]interface{}{"name": "abcdefghijklmnopqrstuvwxyz0123456789"},
+			want: "must be 3 to 48 lowercase letters",
+		},
+		"PasswordWithRestore": {
+			vars: map[string]interface{}{
+				"admin_password": "Validation1Password", "admin_password_version": 1,
+				"backup_config": map[string]interface{}{"restore_from": map[string]interface{}{"snapshot_name": "a"}},
+			},
+			want: "admin_password cannot be combined with backup_config.restore_from",
+		},
+		"ScheduleLabelTrailingHyphen": {
+			vars: map[string]interface{}{"backup_config": map[string]interface{}{
+				"schedules": []map[string]interface{}{{"label": "daily-", "cron": "0 3 * * ? *", "retention_days": 7}},
+			}},
+			want: "starting and ending with a letter or digit",
+		},
 		"NoSecurityGroupFound": {
 			vars: map[string]interface{}{"network_config": map[string]interface{}{"security_group_networktag": "no-such-networktag"}},
 			want: "No security groups found tagged",

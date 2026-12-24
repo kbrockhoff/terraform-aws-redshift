@@ -78,8 +78,17 @@ func TestTerraformDefaultsExample(t *testing.T) {
 	res := runSQL(t, cfg, ci, "", "select 1")
 	require.Equal(t, "FINISHED", res.Status, res.Error)
 	eventually(t, 20*time.Minute, 30*time.Second, "connection and user activity log events", func() bool {
-		return logGroupHasEvents(t, cfg, logGroups["connectionlog"], queryAt, "") &&
-			logGroupHasEvents(t, cfg, logGroups["useractivitylog"], queryAt, "")
+		for _, g := range []string{logGroups["connectionlog"], logGroups["useractivitylog"]} {
+			found, err := logGroupHasEvents(t, cfg, g, queryAt, "")
+			if err != nil {
+				t.Logf("not yet: %v", err)
+				return false
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
 	})
 
 	// Common tags on every module resource; data tags on data storage (the namespace)
@@ -105,10 +114,9 @@ func TestTerraformDefaultsExample(t *testing.T) {
 		}
 	}
 	fn, err := lambda.NewFromConfig(cfg).GetFunction(ctx, &lambda.GetFunctionInput{FunctionName: aws.String(ci.NamespaceName + "-warehouse-ops")})
-	if err == nil {
-		for k, v := range common {
-			assert.Equal(t, v, fn.Tags[k], "tag %s on warehouse-ops function", k)
-		}
+	require.NoError(t, err, "the Development profile creates the warehouse-ops function")
+	for k, v := range common {
+		assert.Equal(t, v, fn.Tags[k], "tag %s on warehouse-ops function", k)
 	}
 }
 

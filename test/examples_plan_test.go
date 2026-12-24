@@ -278,7 +278,9 @@ func TestCatalogRegistrationPlanned(t *testing.T) {
 // through Redshift only (beads awsrs-m09.4).
 func TestRestoreSourceKeyGranted(t *testing.T) {
 	t.Parallel()
-	const sourceKey = "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+	region := awsConfig(t).Region // the region the plan runs in, from the same credentials chain
+	require.NotEmpty(t, region, "set AWS_REGION or a profile region")
+	sourceKey := "arn:aws:kms:" + region + ":123456789012:key/11111111-2222-3333-4444-555555555555"
 	plan := planExample(t, planFixture, map[string]interface{}{
 		"name_prefix":      generateTestNamePrefix("prst"),
 		"environment_type": "Ephemeral",
@@ -290,7 +292,7 @@ func TestRestoreSourceKeyGranted(t *testing.T) {
 	require.NotEmpty(t, policy, "grant known at plan time")
 	assert.Contains(t, policy, `"Sid":"RestoreSourceKey"`)
 	assert.Contains(t, policy, sourceKey)
-	assert.Contains(t, policy, "redshift-serverless.us-east-1.amazonaws.com")
+	assert.Contains(t, policy, "redshift-serverless."+region+".amazonaws.com")
 
 	// Without a source key there is no grant
 	plan = planExample(t, planFixture, map[string]interface{}{

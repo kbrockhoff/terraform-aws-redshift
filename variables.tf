@@ -162,15 +162,17 @@ variable "cost_estimation_config" {
 # ----
 
 variable "name" {
-  description = "Optional name appended to name_prefix for the namespace and workgroup. When null, both are named name_prefix."
+  description = "Optional name appended to name_prefix for the namespace and workgroup. When null, both are named name_prefix. name_prefix-name is at most 48 characters, so every name derived from it (roles, functions, rules) fits its AWS limit."
   type        = string
   default     = null
 
   validation {
+    # 48 leaves room for the longest suffix on a 64-character name, such as -warehouse-ops on the
+    # Lambda function and -redshift-events on the EventBridge rule
     condition = var.name == null || can(regex(
-      "^[a-z0-9-]{3,64}$", "${var.name_prefix}-${coalesce(var.name, "x")}"
+      "^[a-z0-9-]{3,48}$", "${var.name_prefix}-${coalesce(var.name, "x")}"
     ))
-    error_message = "name_prefix-name must be 3 to 64 lowercase letters, digits or hyphens."
+    error_message = "name_prefix-name must be 3 to 48 lowercase letters, digits or hyphens. Names derived from it (IAM roles, Lambda functions, the EventBridge rule) add up to 16 characters to it and must stay within 64."
   }
 }
 
@@ -567,12 +569,12 @@ variable "backup_config" {
     condition = var.backup_config.schedules == null || (
       length(distinct([for s in coalesce(var.backup_config.schedules, []) : s.label])) == length(coalesce(var.backup_config.schedules, [])) &&
       alltrue([for s in coalesce(var.backup_config.schedules, []) :
-        can(regex("^[a-z0-9-]{1,20}$", s.label)) &&
+        can(regex("^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$", s.label)) &&
         length(split(" ", s.cron)) == 6 &&
         (s.retention_days == -1 || (s.retention_days >= 1 && s.retention_days <= 3653))
       ])
     )
-    error_message = "Snapshot schedules need unique labels of 1-20 lowercase letters, digits or hyphens, a six-field cron expression, and retention_days of -1 or 1-3653."
+    error_message = "Snapshot schedules need unique labels of 1-20 lowercase letters, digits or hyphens (starting and ending with a letter or digit), a six-field cron expression, and retention_days of -1 or 1-3653."
   }
 
   validation {
@@ -720,6 +722,14 @@ variable "s3tables_config" {
   validation {
     condition     = length(distinct([for n in var.s3tables_config.namespaces : coalesce(n.schema_name, n.namespace)])) == length(var.s3tables_config.namespaces)
     error_message = "S3 Tables schema names (schema_name, or namespace when unset) must be unique."
+  }
+
+  validation {
+    # Each entry's Glue resource link is named from this key, lowercased with $ replaced by _
+    condition = length(distinct([
+      for n in var.s3tables_config.namespaces : lower(replace(coalesce(n.schema_name, n.namespace), "$", "_"))
+    ])) == length(var.s3tables_config.namespaces)
+    error_message = "S3 Tables schema names (schema_name, or namespace when unset) must stay unique when lowercased with $ replaced by _, because each names a Glue resource link."
   }
 }
 

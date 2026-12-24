@@ -68,7 +68,7 @@ resource "aws_lambda_invocation" "sql_reconcile" {
 
   input = jsonencode({
     workgroup_name   = aws_redshiftserverless_workgroup.this[0].workgroup_name
-    database         = var.database_config.db_name
+    database         = aws_redshiftserverless_namespace.this[0].db_name
     admin_secret_arn = local.admin_secret_arn
     auth             = var.sql_execution_config.auth
     account_id       = local.account_id
@@ -111,8 +111,26 @@ resource "aws_lambda_invocation" "sql_reconcile" {
 locals {
   render_sql = var.enabled && var.sql_execution_config.method != "data_api"
 
+  # Identity Center: the identity provider, one role per mapped group ("<namespace>:<group>") and
+  # its memberships, as the Data API executor renders them (functions/sql_executor/render.py)
+  idc_group_roles = local.idc_enabled ? {
+    for group, roles in var.idc_config.group_role_mappings :
+    replace("${var.idc_config.identity_namespace}:${group}", "\"", "\"\"") => roles
+  } : {}
+
   rendered_sql = local.render_sql ? concat(
+    local.idc_enabled ? [format(
+      "CREATE IDENTITY PROVIDER \"%s\" TYPE AWSIDC NAMESPACE '%s' APPLICATION_ARN '%s' IAM_ROLE '%s'",
+      local.idc_provider_name,
+      replace(var.idc_config.identity_namespace, "'", "''"),
+      aws_redshift_idc_application.this[0].idc_managed_application_arn,
+      aws_iam_role.idc[0].arn,
+    )] : [],
     [for r in keys(var.database_config.roles) : "CREATE ROLE \"${r}\""],
+    [for g in keys(local.idc_group_roles) : "CREATE ROLE \"${g}\""],
+    flatten([for g, roles in local.idc_group_roles : [
+      for r in roles : "GRANT ROLE \"${replace(r, "\"", "\"\"")}\" TO ROLE \"${g}\""
+    ]]),
     flatten([for r, spec in var.database_config.roles : [
       for p in spec.member_of : "GRANT ROLE \"${p}\" TO ROLE \"${r}\""
     ]]),

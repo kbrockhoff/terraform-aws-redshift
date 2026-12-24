@@ -136,6 +136,15 @@ The module adds no other rules; manage them with the security groups in your net
   account must also allow this account in its key policy.
 - Changing `name_prefix` or `name` replaces the namespace. The module takes a final snapshot first
   (when enabled) and refuses while deletion protection is on.
+- The namespace name (`name_prefix`, or `name_prefix-name`) is at most 48 characters, so the IAM
+  roles, Lambda functions and EventBridge rule named after it stay within 64 characters.
+- `admin_password` cannot be combined with `backup_config.restore_from`: a restored warehouse
+  keeps the snapshot's admin credentials, so the plan fails instead of ignoring the password.
+  Restore with the managed password, then set your own in a later apply after removing
+  `restore_from`.
+- Snapshot schedule labels are 1 to 20 lowercase letters, digits or hyphens that start and end with
+  a letter or digit. Each schedule is named `<namespace>-<label>` cut to 60 characters, and those
+  names must be distinct.
 
 ## Destroy, Final Snapshot and Deletion Protection
 
@@ -158,6 +167,12 @@ module's KMS key for deletion: cancel that deletion if you may restore the final
 | `provider` | Nothing is run; the `rendered_sql` output holds the statements for a SQL provider you configure. |
 | `none` | Nothing is run; apply `rendered_sql` yourself. |
 
+`rendered_sql` holds the same create statements the Data API executor runs, Identity Center
+included (`CREATE IDENTITY PROVIDER`, one role per mapped group and its role grants). With
+`provider` or `none`, the module does not authorize datashare consumers in other accounts, because
+the shares do not exist until you run `rendered_sql`: after running it, authorize each consumer
+account yourself (for example with `aws_redshift_data_share_authorization`).
+
 On first run, `data_api` uses the Redshift-managed admin secret once to create the role
 `module_admin`, grant it `sys:superuser` and create the ledger table
 `module_admin.managed_objects`. After that, it connects with IAM credentials as a role mapped to
@@ -171,7 +186,8 @@ variables into saved plan files.
 
 Reconciliation runs only when the declaration (or another Lambda input) changes. Objects created
 by hand and not declared are never dropped; declared users altered by hand are repaired on the
-next change. Grants are trusted from the ledger and not checked for drift.
+next reconciliation, not on an apply that changes nothing. Grants are trusted from the ledger and
+not checked for drift.
 
 ## Optional Features
 
@@ -180,7 +196,7 @@ next change. Grants are trusted from the ledger and not checked for drift.
 | Stable DNS name | `stable_dns_config = { enabled = true, zone_id = "..." }` | CNAME that survives replacement; `certificate_arn` adds a Redshift custom domain for TLS hostname validation. |
 | IAM Identity Center | `idc_config = { enabled = true, instance_arn = "..." }` | Creates the Redshift IdC application; `group_role_mappings` grants database roles to IdC groups. |
 | Glue Data Catalog | `catalog_config = { enabled = true }` | Registers the namespace with the catalog of `consumer_account_id` (default: this account). Accepting the invitation is a manual step in the consumer account. |
-| S3 Tables (read only) | `s3tables_config = { enabled = true, namespaces = [...] }` | Creates a Glue resource link, Lake Formation grants and an external schema per namespace. The table bucket must be in the warehouse region and the account needs the S3 Tables integration with AWS analytics services. |
+| S3 Tables (read only) | `s3tables_config = { enabled = true, namespaces = [...] }` | Creates a Glue resource link, Lake Formation grants and an external schema per entry; the link is named `<warehouse namespace name>_<schema>` from the entry's schema name (`schema_name`, or `namespace`), lowercased with `-` and `$` replaced by `_`. The table bucket must be in the warehouse region and the account needs the S3 Tables integration with AWS analytics services. |
 
 ## Known AWS Behaviours
 
@@ -305,7 +321,7 @@ This eliminates the need to manage different subnet IDs variable values for each
 | <a name="input_idc_config"></a> [idc\_config](#input\_idc\_config) | Optional IAM Identity Center single sign-on. group\_role\_mappings maps an Identity Center group to database roles. Off by default. | <pre>object({<br/>    enabled             = optional(bool, false)<br/>    instance_arn        = optional(string)<br/>    identity_namespace  = optional(string, "awsidc")<br/>    display_name        = optional(string)<br/>    group_role_mappings = optional(map(list(string)), {})<br/>  })</pre> | `{}` | no |
 | <a name="input_logging_config"></a> [logging\_config](#input\_logging\_config) | Audit log exports to CloudWatch Logs. retention\_days null uses the environment default. | <pre>object({<br/>    exports        = optional(list(string), ["connectionlog", "userlog", "useractivitylog"])<br/>    retention_days = optional(number)<br/>  })</pre> | `{}` | no |
 | <a name="input_monitoring_config"></a> [monitoring\_config](#input\_monitoring\_config) | Configuration object for optional monitoring | <pre>object({<br/>    enabled = bool<br/>  })</pre> | <pre>{<br/>  "enabled": false<br/>}</pre> | no |
-| <a name="input_name"></a> [name](#input\_name) | Optional name appended to name\_prefix for the namespace and workgroup. When null, both are named name\_prefix. | `string` | `null` | no |
+| <a name="input_name"></a> [name](#input\_name) | Optional name appended to name\_prefix for the namespace and workgroup. When null, both are named name\_prefix. name\_prefix-name is at most 48 characters, so every name derived from it (roles, functions, rules) fits its AWS limit. | `string` | `null` | no |
 | <a name="input_network_config"></a> [network\_config](#input\_network\_config) | Network placement. When subnet\_ids or security\_group\_ids are empty, the module looks them up by<br/>the networktags\_name tag (subnets tagged subnet\_networktag, security groups tagged<br/>security\_group\_networktag), optionally within vpc\_id. The module never creates security groups;<br/>with s3tables\_config enabled it adds an HTTPS (443) egress rule to the looked-up groups. | <pre>object({<br/>    vpc_id                    = optional(string)<br/>    subnet_ids                = optional(list(string), [])<br/>    subnet_networktag         = optional(string, "private")<br/>    security_group_ids        = optional(list(string), [])<br/>    security_group_networktag = optional(string, "database")<br/>  })</pre> | `{}` | no |
 | <a name="input_networktags_name"></a> [networktags\_name](#input\_networktags\_name) | Name of the network tags key used for subnet classification | `string` | `"NetworkTags"` | no |
 | <a name="input_s3tables_config"></a> [s3tables\_config](#input\_s3tables\_config) | Optional read-only access to Amazon S3 Tables namespaces through Glue resource links and Lake Formation grants. Off by default. | <pre>object({<br/>    enabled = optional(bool, false)<br/>    namespaces = optional(list(object({<br/>      table_bucket_arn = string<br/>      namespace        = string<br/>      tables           = optional(list(string))<br/>      schema_name      = optional(string)<br/>      grant_to_roles   = optional(list(string), [])<br/>    })), [])<br/>  })</pre> | `{}` | no |

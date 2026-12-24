@@ -33,5 +33,12 @@ resource "aws_redshiftserverless_namespace" "this" {
     # Set only at creation (FR-002). Changing them later has no effect instead of replacing the
     # namespace and its data.
     ignore_changes = [db_name, admin_username]
+
+    # A restore keeps the snapshot's admin credentials; a caller-supplied password would be
+    # silently ignored
+    precondition {
+      condition     = local.manage_admin_password || var.backup_config.restore_from == null
+      error_message = "admin_password cannot be combined with backup_config.restore_from: the restored warehouse keeps the snapshot's admin credentials, so the supplied password would be ignored. Remove admin_password and admin_password_version to restore with a Redshift-managed admin password. To use your own password, set it in a later apply, after removing restore_from."
+    }
   }
 }

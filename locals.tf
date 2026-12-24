@@ -232,13 +232,15 @@ locals {
   s3tables_enabled = var.enabled && var.s3tables_config.enabled
   catalog_enabled  = var.enabled && var.catalog_config.enabled
 
-  # S3 Tables: one Glue resource link per namespace, exposed as one external schema
+  # S3 Tables: one Glue resource link per entry, exposed as one external schema. The link is named
+  # from the entry's unique key (schema_name, or namespace), so two entries reading the same
+  # namespace get separate links. Glue names are lowercase, with - and $ replaced by _.
   s3tables_namespaces = local.s3tables_enabled ? {
     for n in var.s3tables_config.namespaces : coalesce(n.schema_name, n.namespace) => merge(n, {
       bucket_name   = element(split("/", n.table_bucket_arn), 1)
       bucket_region = element(split(":", n.table_bucket_arn), 3)
       bucket_owner  = element(split(":", n.table_bucket_arn), 4)
-      link_database = substr(lower(replace("${local.namespace_name}_${n.namespace}", "-", "_")), 0, 255)
+      link_database = substr(lower(replace("${local.namespace_name}_${coalesce(n.schema_name, n.namespace)}", "/[-$]/", "_")), 0, 255)
     })
   } : {}
 

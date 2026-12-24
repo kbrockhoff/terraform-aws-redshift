@@ -27,6 +27,8 @@ resource "aws_kms_alias" "main" {
 
 # KMS Key Policy - allows account root and SNS service access
 data "aws_iam_policy_document" "kms_key_policy" {
+  # checkov:skip=CKV_AWS_111:Key policy statements apply to this key only; Resource "*" means the key itself
+  # checkov:skip=CKV_AWS_356:Key policy statements apply to this key only; EventBridge supports no Source* condition here
   count = var.enabled && var.encryption_config.create_kms_key ? 1 : 0
 
   # Allow account root full access to the key
@@ -134,13 +136,13 @@ data "aws_iam_policy_document" "kms_key_policy" {
     }
   }
 
-  # CloudWatch alarms and EventBridge publish to the encrypted alarm topic
+  # CloudWatch alarms publish to the encrypted alarm topic
   statement {
     sid    = "AllowAlarmPublishers"
     effect = "Allow"
     principals {
       type        = "Service"
-      identifiers = ["cloudwatch.${local.dns_suffix}", "events.${local.dns_suffix}"]
+      identifiers = ["cloudwatch.${local.dns_suffix}"]
     }
     actions   = ["kms:Decrypt", "kms:GenerateDataKey*"]
     resources = ["*"]
@@ -149,5 +151,20 @@ data "aws_iam_policy_document" "kms_key_policy" {
       variable = "aws:SourceAccount"
       values   = [local.account_id]
     }
+  }
+
+  # EventBridge publishes platform events to the encrypted alarm topic. aws:SourceAccount and
+  # aws:SourceArn are not supported in the key policy for EventBridge targets that are encrypted
+  # SNS topics, so this statement has no source condition; the topic policy limits publishing to
+  # this account.
+  statement {
+    sid    = "AllowEventBridgePublisher"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["events.${local.dns_suffix}"]
+    }
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey*"]
+    resources = ["*"]
   }
 }

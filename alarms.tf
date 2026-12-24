@@ -79,8 +79,8 @@ resource "aws_cloudwatch_metric_alarm" "queries_queued" {
   count = local.alarms_enabled ? 1 : 0
 
   alarm_name          = "${local.workgroup_name}-queries-queued"
-  alarm_description   = "More than 10 queries queued on workgroup ${local.workgroup_name} for 15 minutes."
-  evaluation_periods  = 3
+  alarm_description   = "More than 10 queries queued in total on workgroup ${local.workgroup_name} for 15 minutes."
+  evaluation_periods  = 15
   comparison_operator = "GreaterThanThreshold"
   threshold           = 10
   treat_missing_data  = "notBreaching"
@@ -90,8 +90,10 @@ resource "aws_cloudwatch_metric_alarm" "queries_queued" {
   metric_query {
     id          = "queued"
     return_data = true
-    period      = 300
-    expression  = "SELECT MAX(QueriesQueued) FROM SCHEMA(\"AWS/Redshift-Serverless\", QueryType, Workgroup) WHERE Workgroup = '${local.workgroup_name}'"
+    # QueriesQueued is published once a minute per {QueryType, Workgroup} series. A one-minute
+    # SUM adds one sample of each series, giving the total backlog across query types.
+    period     = 60
+    expression = "SELECT SUM(QueriesQueued) FROM SCHEMA(\"AWS/Redshift-Serverless\", QueryType, Workgroup) WHERE Workgroup = '${local.workgroup_name}'"
   }
 
   tags = local.common_tags

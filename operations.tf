@@ -12,6 +12,13 @@ data "archive_file" "warehouse_ops" {
   excludes    = ["tests/**", ".pytest_cache/**", "**/__pycache__/**"]
 }
 
+locals {
+  # Matches schedule_name() in functions/warehouse_ops/handler.py
+  snapshot_schedule_names = [
+    for sched in local.snapshot_schedules : replace(substr("${local.namespace_name}-${sched.label}", 0, 60), "/-+$/", "")
+  ]
+}
+
 resource "aws_lambda_function" "warehouse_ops" {
   count = local.create_warehouse_ops ? 1 : 0
 
@@ -100,6 +107,12 @@ resource "aws_lambda_invocation" "warehouse_ops" {
     # Replacing the namespace destroys this invocation first, so the protection check and the
     # final snapshot run against the old namespace before it is deleted.
     replace_triggered_by = [aws_redshiftserverless_namespace.this[0].namespace_id]
+
+    # Scheduled actions are named "<namespace>-<label>", cut to 60 characters (functions/warehouse_ops)
+    precondition {
+      condition     = length(distinct(local.snapshot_schedule_names)) == length(local.snapshot_schedule_names)
+      error_message = "Snapshot schedule names \"<namespace>-<label>\", cut to 60 characters, must be distinct, but these collide: ${join(", ", local.snapshot_schedule_names)}. Use labels that differ within their first ${max(1, 59 - length(local.namespace_name))} characters."
+    }
   }
 }
 

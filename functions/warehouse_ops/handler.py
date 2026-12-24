@@ -4,7 +4,8 @@ Invoked by Terraform's aws_lambda_invocation with lifecycle_scope = "CRUD". The 
 module's input plus {"tf": {"action": "create" | "update" | "delete", "prev_input": {...}}}.
 
 create  restore from a snapshot or recovery point (creation only), then create snapshot schedules
-        and register the namespace in the Glue Data Catalog when enabled.
+        and register the namespace in the Glue Data Catalog when enabled. A retry after a timed-out
+        restore resumes it instead of restoring again (see restore()).
 update  reconcile schedules and catalog registration; restore_from is ignored.
 delete  refuse while deletion protection is on; otherwise take the final snapshot, then remove the
         schedules and the catalog registration.
@@ -15,6 +16,7 @@ Any failure raises, which fails the Terraform operation. Results never contain s
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 
@@ -51,16 +53,30 @@ def _log(event, **fields):
 # Waiting helpers
 # ----
 
+# Absolute time.monotonic() deadline for the current invocation, set by handler() from the Lambda's
+# remaining time. Every wait stops at this deadline so a long sequence of waits fails with
+# OperationTimeout and resume guidance instead of being killed by the 900 s Lambda timeout.
+_INVOCATION_DEADLINE = None
+BUDGET_MARGIN_SECONDS = 30  # one poll interval plus API latency
+
+
+def _deadline(clock, timeout):
+    """Return (deadline, limit description) for a wait of timeout seconds."""
+    own = clock() + timeout
+    if _INVOCATION_DEADLINE is not None and _INVOCATION_DEADLINE < own:
+        return _INVOCATION_DEADLINE, "before the Lambda time limit"
+    return own, f"after {timeout} s"
+
 
 def _wait(describe, ready, timeout, what, sleep=time.sleep, clock=time.monotonic):
-    deadline = clock() + timeout
+    deadline, limit = _deadline(clock, timeout)
     while True:
         status = describe()
         if ready(status):
             return status
         if clock() >= deadline:
             raise OperationTimeout(
-                f"{what} still {status} after {timeout} s. It continues in AWS; "
+                f"{what} still {status} {limit}. It continues in AWS; "
                 "run terraform apply again once it finishes to resume."
             )
         sleep(POLL_SECONDS)
@@ -73,7 +89,7 @@ BUSY_TIMEOUT_SECONDS = 600
 
 
 def _when_idle(call, what, sleep=time.sleep, clock=time.monotonic):
-    deadline = clock() + BUSY_TIMEOUT_SECONDS
+    deadline, limit = _deadline(clock, BUSY_TIMEOUT_SECONDS)
     while True:
         try:
             return call()
@@ -83,8 +99,8 @@ def _when_idle(call, what, sleep=time.sleep, clock=time.monotonic):
                 raise
             if clock() >= deadline:
                 raise OperationTimeout(
-                    f"{what} still blocked by another operation after {BUSY_TIMEOUT_SECONDS} s. "
-                    "run terraform apply again once it finishes to resume."
+                    f"{what} still blocked by another operation {limit}. "
+                    "Run terraform apply again once it finishes to resume."
                 ) from err
             _log("namespace_busy_retry", operation=what, code=code)
             sleep(POLL_SECONDS)
@@ -113,7 +129,7 @@ def _wait_settled(rs, namespace, workgroup, timeout, sleep=time.sleep, clock=tim
     other workgroup operations in the Terraform graph, so it absorbs that window in both apply
     and destroy order.
     """
-    deadline = clock() + timeout
+    deadline, limit = _deadline(clock, timeout)
     stable = 0
     while True:
         ns, wg = _namespace_status(rs, namespace), _workgroup_status(rs, workgroup)
@@ -122,8 +138,8 @@ def _wait_settled(rs, namespace, workgroup, timeout, sleep=time.sleep, clock=tim
             return
         if clock() >= deadline:
             raise OperationTimeout(
-                f"Namespace {namespace} ({ns}) and workgroup {workgroup} ({wg}) not AVAILABLE after "
-                f"{timeout} s. It continues in AWS; run terraform apply again once it finishes to resume."
+                f"Namespace {namespace} ({ns}) and workgroup {workgroup} ({wg}) not AVAILABLE {limit}. "
+                "It continues in AWS; run terraform apply again once it finishes to resume."
             )
         sleep(POLL_SECONDS)
 
@@ -133,20 +149,28 @@ def _wait_settled(rs, namespace, workgroup, timeout, sleep=time.sleep, clock=tim
 # ----
 
 
-def restore(rs, inp, sleep=time.sleep, clock=time.monotonic):
+def restore(rs, inp, sleep=time.sleep, clock=time.monotonic, logs=None):
+    """Restore into the new namespace, once.
+
+    A previous attempt that timed out leaves its restore running, or finished after the Lambda
+    gave up. Neither case may start a second restore: the restore_started log line this function
+    writes (with the namespace ID, which changes when the namespace is replaced) is looked up in
+    the function's own log group first. Terraform does not manage log events, so unlike a
+    namespace tag the marker survives the refresh and plan of the retrying apply.
+    """
     source = inp.get("restore_from")
     if not source:
         return None
     namespace, workgroup = inp["namespace_name"], inp["workgroup_name"]
+    label = _source_label(source)
+    ns = rs.get_namespace(namespaceName=namespace)["namespace"]
 
-    # A previous attempt that timed out leaves the restore running: wait for it, do not restart it.
-    if _namespace_status(rs, namespace) != "AVAILABLE":
-        _log("restore_resume", namespace=namespace)
-        _wait_available(rs, namespace, workgroup, RESTORE_TIMEOUT_SECONDS, sleep, clock)
-        label = _source_label(source)
+    if _restore_already_started(logs, ns, label):
+        _log("restore_resume", namespace=namespace, status=ns.get("status"), source=label)
     else:
-        label = _start_restore(rs, inp, source)
-        _wait_available(rs, namespace, workgroup, RESTORE_TIMEOUT_SECONDS, sleep, clock)
+        _when_idle(lambda: _start_restore(rs, inp, source, ns.get("namespaceId")),
+                   f"Restore of {namespace}", sleep, clock)
+    _wait_available(rs, namespace, workgroup, RESTORE_TIMEOUT_SECONDS, sleep, clock)
 
     _reapply_expected(rs, inp, sleep, clock)
     _log("restored", namespace=namespace, source=label)
@@ -157,7 +181,35 @@ def _source_label(source):
     return source.get("snapshot_arn") or source.get("snapshot_name") or source.get("recovery_point_id")
 
 
-def _start_restore(rs, inp, source):
+def _log_group():
+    group = os.environ.get("AWS_LAMBDA_LOG_GROUP_NAME")
+    if group:
+        return group
+    function = os.environ.get("AWS_LAMBDA_FUNCTION_NAME")
+    return f"/aws/lambda/{function}" if function else None
+
+
+def _restore_already_started(logs, ns, label):
+    """True when this function already started restoring label into this namespace instance."""
+    group, namespace_id = _log_group(), ns.get("namespaceId")
+    if logs is None or not group or not namespace_id:
+        return False
+    args = {"logGroupName": group, "filterPattern": f'"restore_started" "{namespace_id}"'}
+    created = ns.get("creationDate")
+    if isinstance(created, datetime):
+        args["startTime"] = int(created.timestamp() * 1000)
+    while True:
+        page = logs.filter_log_events(**args)
+        for log_event in page.get("events", []):
+            message = log_event.get("message", "")
+            if "restore_started" in message and namespace_id in message and label in message:
+                return True
+        if not page.get("nextToken"):
+            return False
+        args["nextToken"] = page["nextToken"]
+
+
+def _start_restore(rs, inp, source, namespace_id=None):
     namespace, workgroup = inp["namespace_name"], inp["workgroup_name"]
     if source.get("recovery_point_id"):
         rs.restore_from_recovery_point(
@@ -177,36 +229,45 @@ def _start_restore(rs, inp, source):
             if inp.get("admin_secret_kms_key_id"):
                 args["adminPasswordSecretKmsKeyId"] = inp["admin_secret_kms_key_id"]
         rs.restore_from_snapshot(**args)
-    _log("restore_started", namespace=namespace, source=_source_label(source))
+    # This line is the marker restore() looks for on a retry: keep the event name and fields
+    _log("restore_started", namespace=namespace, namespace_id=namespace_id, source=_source_label(source))
     return _source_label(source)
 
 
 def _reapply_expected(rs, inp, sleep=time.sleep, clock=time.monotonic):
-    """A restore can bring back the source's key, roles or log exports: put the module's back."""
+    """A restore can bring back the source's key, roles or log exports: put the module's back.
+
+    UpdateNamespace refuses several kinds of change in one request (for example kmsKeyId with
+    logExports), so roles, key and log exports go in separate calls, each after the namespace
+    is AVAILABLE again.
+    """
     expected = inp.get("expected") or {}
     if not expected:
         return
-    ns = rs.get_namespace(namespaceName=inp["namespace_name"])["namespace"]
-    changes = {}
-    if expected.get("kms_key_arn") and not _same_key(ns.get("kmsKeyId"), expected["kms_key_arn"]):
-        changes["kmsKeyId"] = expected["kms_key_arn"]
+    namespace = inp["namespace_name"]
+    ns = rs.get_namespace(namespaceName=namespace)["namespace"]
+    updates = []
     actual_roles = sorted(_role_arn(r) for r in ns.get("iamRoles", []))
-    if expected.get("iam_roles") is not None and actual_roles != sorted(expected["iam_roles"]):
-        changes["iamRoles"] = expected["iam_roles"]
-    if expected.get("default_iam_role_arn") and ns.get("defaultIamRoleArn") != expected["default_iam_role_arn"]:
-        changes["defaultIamRoleArn"] = expected["default_iam_role_arn"]
+    roles_differ = expected.get("iam_roles") is not None and actual_roles != sorted(expected["iam_roles"])
+    default_differs = bool(expected.get("default_iam_role_arn")) and (
+        ns.get("defaultIamRoleArn") != expected["default_iam_role_arn"])
+    if roles_differ or default_differs:
+        # iamRoles and defaultIamRoleArn must be sent together
+        roles = {"iamRoles": expected["iam_roles"] if expected.get("iam_roles") is not None else actual_roles}
+        if expected.get("default_iam_role_arn"):
+            roles["defaultIamRoleArn"] = expected["default_iam_role_arn"]
+        updates.append(roles)
+    if expected.get("kms_key_arn") and not _same_key(ns.get("kmsKeyId"), expected["kms_key_arn"]):
+        updates.append({"kmsKeyId": expected["kms_key_arn"]})
     if expected.get("log_exports") is not None and sorted(ns.get("logExports", [])) != sorted(expected["log_exports"]):
-        changes["logExports"] = expected["log_exports"]
-    if not changes:
-        return
-    # iamRoles and defaultIamRoleArn must be sent together
-    if "iamRoles" in changes or "defaultIamRoleArn" in changes:
-        changes["iamRoles"] = expected.get("iam_roles", actual_roles)
-        changes["defaultIamRoleArn"] = expected.get("default_iam_role_arn")
-    rs.update_namespace(namespaceName=inp["namespace_name"], **changes)
-    _log("expected_reapplied", namespace=inp["namespace_name"], fields=sorted(changes))
-    _wait(lambda: _namespace_status(rs, inp["namespace_name"]), lambda s: s == "AVAILABLE",
-          RESTORE_TIMEOUT_SECONDS, f"Namespace {inp['namespace_name']}", sleep, clock)
+        updates.append({"logExports": expected["log_exports"]})
+
+    for changes in updates:
+        _when_idle(lambda: rs.update_namespace(namespaceName=namespace, **changes),
+                   f"Namespace {namespace} update", sleep, clock)
+        _log("expected_reapplied", namespace=namespace, fields=sorted(changes))
+        _wait(lambda: _namespace_status(rs, namespace), lambda s: s == "AVAILABLE",
+              RESTORE_TIMEOUT_SECONDS, f"Namespace {namespace}", sleep, clock)
 
 
 def _same_key(actual, expected):
@@ -249,34 +310,57 @@ def _schedule_args(inp, sched):
     }
 
 
-def reconcile_schedules(rs, inp, prev):
+def reconcile_schedules(rs, inp, prev, sleep=time.sleep, clock=time.monotonic):
     wanted = {s["label"]: s for s in (inp.get("schedules") or [])}
     previous = {s["label"]: s for s in ((prev or {}).get("schedules") or [])}
     namespace = inp["namespace_name"]
-    names = []
 
-    for label, sched in wanted.items():
+    # Truncation and trailing hyphens can map two labels to one action name; never let one
+    # schedule silently overwrite or delete another
+    by_name = {}
+    for label in wanted:
         name = schedule_name(namespace, label)
+        if name in by_name:
+            raise ValueError(
+                f"Snapshot schedules {by_name[name]!r} and {label!r} both map to the scheduled "
+                f"action name {name!r}; give them labels that differ within the first "
+                f"{60 - len(namespace) - 1} characters."
+            )
+        by_name[name] = label
+
+    for name, label in by_name.items():
+        sched = wanted[label]
         args = _schedule_args(inp, sched)
         if label in previous:
             if previous[label] != sched or (prev or {}).get("scheduler_role_arn") != inp.get("scheduler_role_arn"):
-                _when_idle(lambda: rs.update_scheduled_action(scheduledActionName=name, **args), f"Schedule {name}")
+                _when_idle(lambda: rs.update_scheduled_action(scheduledActionName=name, **args),
+                           f"Schedule {name}", sleep, clock)
                 _log("schedule_updated", name=name)
+        elif _scheduled_action_exists(rs, name):
+            # Left by an earlier attempt or made by hand: adopt it
+            _when_idle(lambda: rs.update_scheduled_action(scheduledActionName=name, **args),
+                       f"Schedule {name}", sleep, clock)
+            _log("schedule_adopted", name=name)
         else:
-            try:
-                _when_idle(lambda: rs.create_scheduled_action(scheduledActionName=name, namespaceName=namespace, **args),
-                           f"Schedule {name}")
-                _log("schedule_created", name=name)
-            except ClientError as err:
-                if err.response["Error"]["Code"] != "ConflictException":
-                    raise
-                _when_idle(lambda: rs.update_scheduled_action(scheduledActionName=name, **args), f"Schedule {name}")
-                _log("schedule_adopted", name=name)
-        names.append(name)
+            _when_idle(lambda: rs.create_scheduled_action(scheduledActionName=name, namespaceName=namespace, **args),
+                       f"Schedule {name}", sleep, clock)
+            _log("schedule_created", name=name)
 
     for label in previous.keys() - wanted.keys():
-        _delete_schedule(rs, schedule_name((prev or {}).get("namespace_name", namespace), label))
-    return sorted(names)
+        name = schedule_name((prev or {}).get("namespace_name", namespace), label)
+        if name not in by_name:
+            _delete_schedule(rs, name)
+    return sorted(by_name)
+
+
+def _scheduled_action_exists(rs, name):
+    try:
+        rs.get_scheduled_action(scheduledActionName=name)
+        return True
+    except ClientError as err:
+        if err.response["Error"]["Code"] != "ResourceNotFoundException":
+            raise
+        return False
 
 
 def _delete_schedule(rs, name):
@@ -341,14 +425,21 @@ def final_snapshot_name(namespace, now=None):
 
 
 def take_final_snapshot(rs, inp, now=None, sleep=time.sleep, clock=time.monotonic):
-    name = final_snapshot_name(inp["namespace_name"], now)
-    _when_idle(lambda: rs.create_snapshot(
-        namespaceName=inp["namespace_name"],
-        snapshotName=name,
-        retentionPeriod=int(inp.get("final_snapshot_retention_days") or -1),
-        tags=[{"key": "ManagedBy", "value": MANAGED_BY}, {"key": "SnapshotType", "value": "final"}],
-    ), f"Final snapshot {name}", sleep, clock)
-    _log("final_snapshot_started", snapshot=name)
+    namespace = inp["namespace_name"]
+    # A previous attempt that timed out leaves its final snapshot CREATING: wait for that one
+    # instead of creating a duplicate (final snapshots may be retained forever)
+    name = _final_snapshot_in_progress(rs, namespace)
+    if name:
+        _log("final_snapshot_resume", snapshot=name)
+    else:
+        name = final_snapshot_name(namespace, now)
+        _when_idle(lambda: rs.create_snapshot(
+            namespaceName=namespace,
+            snapshotName=name,
+            retentionPeriod=int(inp.get("final_snapshot_retention_days") or -1),
+            tags=[{"key": "ManagedBy", "value": MANAGED_BY}, {"key": "SnapshotType", "value": "final"}],
+        ), f"Final snapshot {name}", sleep, clock)
+        _log("final_snapshot_started", snapshot=name)
     status = _wait(
         lambda: rs.get_snapshot(snapshotName=name)["snapshot"]["status"],
         lambda s: s in ("AVAILABLE", "FAILED", "CANCELLED"),
@@ -358,6 +449,17 @@ def take_final_snapshot(rs, inp, now=None, sleep=time.sleep, clock=time.monotoni
         raise RuntimeError(f"Final snapshot {name} ended {status}; the namespace was not destroyed.")
     _log("final_snapshot_available", snapshot=name)
     return name
+
+
+def _final_snapshot_in_progress(rs, namespace):
+    # Only names final_snapshot_name() makes: a schedule labelled "final" uses the same prefix
+    pattern = re.compile(re.escape(f"{namespace}-final-") + r"\d{14}$")
+    creating = []
+    for page in rs.get_paginator("list_snapshots").paginate(namespaceName=namespace):
+        for snap in page.get("snapshots", []):
+            if snap.get("status") == "CREATING" and pattern.match(snap.get("snapshotName", "")):
+                creating.append(snap["snapshotName"])
+    return max(creating) if creating else None
 
 
 # ----
@@ -372,7 +474,7 @@ def _refuse_protected(namespace):
     )
 
 
-def handle(event, rs, redshift, now=None, sleep=time.sleep, clock=time.monotonic):
+def handle(event, rs, redshift, now=None, sleep=time.sleep, clock=time.monotonic, logs=None):
     tf = event.get("tf") or {}
     action = tf.get("action", "create")
     prev = tf.get("prev_input")
@@ -413,11 +515,17 @@ def handle(event, rs, redshift, now=None, sleep=time.sleep, clock=time.monotonic
         return {"restored_from": None, "schedules": [], "final_snapshot_name": snapshot,
                 "catalog_status": "NotRegistered"}
 
-    _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
-    restored = restore(rs, inp, sleep, clock) if action == "create" else None
+    if action == "create" and inp.get("restore_from"):
+        # No leading settle: the usage limits come after this invocation in apply order, and a
+        # retry must reach restore() while a timed-out attempt's restore is still running.
+        # restore() starts the restore through _when_idle and waits for AVAILABLE itself.
+        restored = restore(rs, inp, sleep, clock, logs)
+    else:
+        _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
+        restored = None
     if action == "update" and prev and prev.get("restore_from") != inp.get("restore_from"):
         _log("restore_from_ignored", namespace=namespace)
-    schedules = reconcile_schedules(rs, inp, prev if action == "update" else None)
+    schedules = reconcile_schedules(rs, inp, prev if action == "update" else None, sleep, clock)
     catalog = reconcile_catalog(redshift, inp, prev if action == "update" else None)
     # Restores and schedule changes can leave the workgroup busy; settle before the usage limits
     _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
@@ -448,5 +556,9 @@ def with_propagation_retry(fn, sleep=time.sleep, clock=time.monotonic):
 
 
 def handler(event, context):
+    global _INVOCATION_DEADLINE
+    remaining = getattr(context, "get_remaining_time_in_millis", None)
+    _INVOCATION_DEADLINE = (time.monotonic() + remaining() / 1000 - BUDGET_MARGIN_SECONDS) if remaining else None
     rs, redshift = _clients()
-    return with_propagation_retry(lambda: handle(event, rs, redshift))
+    logs = boto3.client("logs")
+    return with_propagation_retry(lambda: handle(event, rs, redshift, logs=logs))

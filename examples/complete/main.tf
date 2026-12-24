@@ -34,6 +34,7 @@ provider "aws" {
 # ----
 
 data "aws_subnets" "private" {
+  count    = var.enabled ? 1 : 0
   provider = aws.fixtures
 
   filter {
@@ -43,12 +44,14 @@ data "aws_subnets" "private" {
 }
 
 data "aws_subnet" "first" {
+  count    = var.enabled ? 1 : 0
   provider = aws.fixtures
 
-  id = sort(data.aws_subnets.private.ids)[0]
+  id = sort(data.aws_subnets.private[0].ids)[0]
 }
 
 data "aws_security_groups" "database" {
+  count    = var.enabled ? 1 : 0
   provider = aws.fixtures
 
   filter {
@@ -71,7 +74,7 @@ resource "aws_route53_zone" "example" {
   force_destroy = true
 
   vpc {
-    vpc_id = data.aws_subnet.first.vpc_id
+    vpc_id = data.aws_subnet.first[0].vpc_id
   }
 
   tags = var.tags
@@ -170,8 +173,8 @@ module "main" {
 
   endpoint_access = {
     "${var.name_prefix}-ep" = {
-      subnet_ids         = data.aws_subnets.private.ids
-      security_group_ids = data.aws_security_groups.database.ids
+      subnet_ids         = try(data.aws_subnets.private[0].ids, [])
+      security_group_ids = try(data.aws_security_groups.database[0].ids, [])
     }
   }
 

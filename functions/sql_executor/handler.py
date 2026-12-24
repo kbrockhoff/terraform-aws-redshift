@@ -111,30 +111,44 @@ class DataApi:
                 break
         return rows
 
-    def run(self, statements):
-        """Run statements in order: consecutive transactional ones as batches of up to 40."""
-        for group, transactional in _groups(statements):
-            if transactional:
-                for start in range(0, len(group), BATCH_LIMIT):
-                    self._run_batch(group[start:start + BATCH_LIMIT])
-            else:
-                for sql in group:
-                    self._run_batch([sql])
+    def run(self, statements, journal=None):
+        """Run statements in order: consecutive transactional ones as batches of up to 40.
 
-    def _run_batch(self, sqls):
+        statements: [(sql, transactional)] or [(sql, transactional, ledger_key or None)]. Each
+        ledger key is recorded with journal(keys) -> INSERT sql in the same commit as its statement,
+        inside the batch for transactional ones and right after it otherwise, so an object that
+        committed before a later failure is already in the ledger.
+        """
+        for group, transactional in _groups([(s[0], s[1], s[2] if len(s) > 2 else None) for s in statements]):
+            if not transactional:
+                for sql, key in group:
+                    self._run_batch([sql])
+                    if key and journal:
+                        self._run_batch([journal([key])], objects=0)
+                continue
+            for chunk in _chunks(group, journal is not None):
+                keys = [key for _, key in chunk if key]
+                sqls = [sql for sql, _ in chunk]
+                self._run_batch(sqls + ([journal(keys)] if keys and journal else []), objects=len(sqls))
+
+    def _run_batch(self, sqls, objects=None):
+        """objects: how many of sqls are object statements (the rest are ledger writes)."""
+        objects = len(sqls) if objects is None else objects
         if len(sqls) == 1:
             statement_id = self._submit(self.client.execute_statement, Sql=sqls[0])
         else:
             statement_id = self._submit(self.client.batch_execute_statement, Sqls=sqls)
         desc = self._wait(statement_id)
         if desc["Status"] == "FINISHED":
-            self.executed += len(sqls)
+            self.executed += objects
             return
         failed, error = 0, desc.get("Error")
         for i, sub in enumerate(desc.get("SubStatements") or []):
             if sub.get("Status") in ("FAILED", "ABORTED") and sub.get("Error"):
                 failed, error = i, sub["Error"]
                 break
+        if failed >= objects:  # a ledger write; "statement #i" numbers object statements only
+            raise ReconcileFailed(f'ReconcileFailed: ledger update "{redact(sqls[failed])}" failed: {error}')
         index = self.executed + failed + 1
         raise ReconcileFailed(f'ReconcileFailed: statement #{index} "{redact(sqls[failed])}" failed: {error}')
 
@@ -156,14 +170,26 @@ def _field(field):
 
 
 def _groups(statements):
-    """[(sql, transactional)] -> [([sql...], transactional)], preserving order."""
+    """[(sql, transactional, key)] -> [([(sql, key)...], transactional)], preserving order."""
     groups = []
-    for sql, transactional in statements:
+    for sql, transactional, key in statements:
         if groups and groups[-1][1] == transactional and transactional:
-            groups[-1][0].append(sql)
+            groups[-1][0].append((sql, key))
         else:
-            groups.append(([sql], transactional))
+            groups.append(([(sql, key)], transactional))
     return groups
+
+
+def _chunks(group, journaled):
+    """Split [(sql, key)] into batches of at most BATCH_LIMIT, counting the batch's ledger INSERT."""
+    chunks, current = [], []
+    for item in group:
+        size = len(current) + 1 + (1 if journaled and any(k for _, k in current + [item]) else 0)
+        if current and size > BATCH_LIMIT:
+            chunks.append(current)
+            current = []
+        current.append(item)
+    return chunks + ([current] if current else [])
 
 
 # ----
@@ -190,18 +216,34 @@ def read_ledger(api):
     return {row[0] for row in api.query(f"select object_key from {LEDGER}")}
 
 
+def ledger_insert(keys, declaration_hash):
+    values = ", ".join(f"({literal(k)}, {literal(k.split('|', 1)[0])}, {literal(declaration_hash)})" for k in keys)
+    return f"INSERT INTO {LEDGER} (object_key, object_type, declaration_hash) VALUES {values}"
+
+
 def ledger_statements(add, remove, declaration_hash):
     statements = []
     for start in range(0, len(remove), 100):
         keys = ", ".join(literal(k) for k in remove[start:start + 100])
         statements.append(f"DELETE FROM {LEDGER} WHERE object_key IN ({keys})")
     for start in range(0, len(add), 100):
-        values = ", ".join(
-            f"({literal(k)}, {literal(k.split('|', 1)[0])}, {literal(declaration_hash)})"
-            for k in add[start:start + 100]
-        )
-        statements.append(f"INSERT INTO {LEDGER} (object_key, object_type, declaration_hash) VALUES {values}")
+        statements.append(ledger_insert(add[start:start + 100], declaration_hash))
     return statements
+
+
+def check_attribute_changes(action, prev_input, desired, ledger):
+    """Refuse a changed attribute of an existing object: Redshift has no ALTER for it, and dropping
+    and recreating under the same name would discard grants and dependent objects silently."""
+    if action != "update" or not prev_input:
+        return
+    previous = desired_objects(prev_input.get("declaration"), prev_input.get("idc"), prev_input.get("account_id"))
+    changed = reconcile.changed_attributes(previous, desired, ledger)
+    if changed:
+        raise ReconcileFailed(
+            f"ReconcileFailed: settings of existing objects changed: {', '.join(changed)}. They cannot be "
+            "altered in place: give the object a new name, or remove it in one apply and add it back "
+            "with the new settings in the next."
+        )
 
 
 # ----
@@ -238,14 +280,20 @@ def handle(event, data_client, sleep=time.sleep, clock=time.monotonic):
         result = reconcile.plan_delete(ledger, present)
     else:
         desired = desired_objects(inp.get("declaration"), inp.get("idc"), inp.get("account_id"))
+        check_attribute_changes(action, tf.get("prev_input"), desired, ledger)
         result = reconcile.plan(desired, ledger, present, user_limits)
 
-    statements = [(sql, is_transactional(key)) for key, sql, _ in result.statements]
+    # Created objects are journaled into the ledger with their own statements; adoptions (no
+    # statement) and removals follow. A stale removal row only means a drop is retried next run.
+    declaration_hash = inp.get("declaration_hash") or ""
+    created = {key for key, _, how in result.statements if how == "create"}
+    statements = [(sql, is_transactional(key), key if how == "create" else None)
+                  for key, sql, how in result.statements]
     _log("plan", action=action, created=result.created, repaired=result.repaired, dropped=result.dropped,
-         statements=[redact(sql) for sql, _ in statements])
-    api.run(statements)
-    api.run([(sql, True) for sql in ledger_statements(result.ledger_add, result.ledger_remove,
-                                                     inp.get("declaration_hash") or "")])
+         statements=[redact(sql) for sql, _, _ in statements])
+    api.run(statements, journal=lambda keys: ledger_insert(keys, declaration_hash))
+    adopted = [key for key in result.ledger_add if key not in created]
+    api.run([(sql, True) for sql in ledger_statements(adopted, result.ledger_remove, declaration_hash)])
 
     ledger_count = len((ledger | set(result.ledger_add)) - set(result.ledger_remove))
     output = {"declaration_hash": inp.get("declaration_hash"), "created": result.created,

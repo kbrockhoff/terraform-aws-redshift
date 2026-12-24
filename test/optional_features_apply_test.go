@@ -24,8 +24,9 @@ func TestIdentityCenterIntegration(t *testing.T) {
 	}
 	t.Parallel()
 	cfg := awsConfig(t)
+	prefix := generateTestNamePrefix("idc")
 	opts := copiedOptions(t, "examples/complete", map[string]interface{}{
-		"name_prefix":             generateTestNamePrefix("idc"),
+		"name_prefix":             prefix,
 		"environment_type":        "Ephemeral",
 		"s3tables_enabled":        false,
 		"stable_dns_enabled":      false,
@@ -33,6 +34,9 @@ func TestIdentityCenterIntegration(t *testing.T) {
 		"idc_instance_arn":        instance,
 		"idc_group_role_mappings": map[string][]string{group: {"analyst"}},
 	})
+	// The complete example takes a final snapshot on destroy (namespace name = name_prefix);
+	// deferred first so it runs after the destroy
+	defer deleteFinalSnapshots(t, cfg, prefix)
 	defer terraform.Destroy(t, opts)
 	terraform.InitAndApply(t, opts)
 	ci := readConnectionInfo(t, opts)
@@ -51,13 +55,18 @@ func TestCatalogRegistration(t *testing.T) {
 		t.Skip("set TEST_CATALOG=1 to test catalog registration (acceptance stays manual)")
 	}
 	t.Parallel()
+	cfg := awsConfig(t)
+	prefix := generateTestNamePrefix("cat")
 	opts := copiedOptions(t, "examples/complete", map[string]interface{}{
-		"name_prefix":        generateTestNamePrefix("cat"),
+		"name_prefix":        prefix,
 		"environment_type":   "Ephemeral",
 		"s3tables_enabled":   false,
 		"stable_dns_enabled": false,
 		"catalog_enabled":    true,
 	})
+	// The complete example takes a final snapshot on destroy (namespace name = name_prefix);
+	// deferred first so it runs after the destroy
+	defer deleteFinalSnapshots(t, cfg, prefix)
 	defer terraform.Destroy(t, opts)
 	terraform.InitAndApply(t, opts)
 

@@ -49,8 +49,11 @@ Don't Accumulate).
 in temporary directories.
 **Environment Strategy**: Driven by the `environment_type` input and the `environment_defaults`
 map in `locals.tf`; consumers instantiate the module once per environment with their own state.
-**Testing**: Terratest (Go) against `examples/defaults` and `examples/complete`, run through
-`make test`. pytest unit tests for both Lambda functions, added to `make validate`.
+**Testing**: Terratest (Go) against `examples/defaults` and `examples/complete`. `make test` runs
+the pytest unit tests and the plan-only Terratest cases (creates nothing); the billable apply
+tests (`*_apply_test.go`, build tag `integration`) run through `make test-apply` (optionally
+`RUN=<regex>`), `make test-defaults` and `make test-complete`. pytest unit tests for both Lambda
+functions are part of `make validate`.
 **Security Scanning**: Checkov in CI (existing workflow), TFLint.
 **Cost Estimation**: Existing `modules/cost-estimation` (AWS Pricing API), extended for Redshift
 Serverless RPU-hours, managed storage, snapshots, Secrets Manager, Lambda, CloudWatch Logs and
@@ -66,7 +69,7 @@ Principles v1.3.0. Every gate passes (re-checked after /iac.analyze remediation,
 | Principle | Gate | How the plan satisfies it |
 |-----------|------|---------------------------|
 | Protect Warehouse Data by Default | CMK encryption, TLS, private endpoint, managed credential, access as code, SQL without network access | Module KMS key (or supplied) on namespace, secret, logs, Lambda env vars. `require_ssl = true`. `publicly_accessible = false`. `manage_admin_password = true` by default; supplied passwords only via `admin_user_password_wo`. Access declared in `database_config`, applied by the SQL executor through the Data API (no inbound rules). IdC opt-in. |
-| Never Lose Data by Accident | RPO-matched backups, final snapshot, deletion protection, no silent replacement | Native scheduled snapshots per environment; final snapshot taken by the operations Lambda's delete handler before the namespace is destroyed; the same handler fails when `deletion_protection` is on; `db_name` and `admin_username` are in `ignore_changes`, so a rename cannot replace the namespace. |
+| Never Lose Data by Accident | RPO-matched backups, final snapshot, deletion protection, no silent replacement | Native scheduled snapshots per environment; final snapshot taken by the protection guard (a `warehouse_ops` invocation destroyed before every other module resource); the same guard fails the destroy when `deletion_protection` is on, before anything is removed; `db_name` and `admin_username` are in `ignore_changes`, so a rename cannot replace the namespace. |
 | Pay Only for the Warehouse the Workload Needs | Pay-per-use, usage limits, cost estimate, advisor recommends only | Serverless only; smallest base capacity in Baseline; RPU-hour usage limits with environment breach actions; `max_query_execution_time` default; monthly cost output. Advisor is out of the MVP. |
 | Insulate Clients from Change | Stable outputs; stable name available, opt-in | Output names do not depend on the deployment model (`endpoint`, `port`, `stable_dns_name`, `deployment_type`). Route 53 record + optional custom domain behind `stable_dns_config.enabled = false`. |
 | Make Operations Observable and Accountable | Log groups created first with retention/KMS, alarms in Enhanced, tags | Log groups for `connectionlog`, `userlog`, `useractivitylog` and both Lambdas, created before the namespace; alarms on in Production; `common_tags` and `common_data_tags`. |
@@ -114,13 +117,29 @@ Principles v1.3.0. Every gate passes (re-checked after /iac.analyze remediation,
 **Lambda: warehouse operations** (`aws_lambda_function.warehouse_ops`, Python 3.13, arm64,
 256 MB, 900 s)
 
-Both invocations (`warehouse_ops` and `sql_reconcile`) set `lifecycle.replace_triggered_by =
-[aws_redshiftserverless_namespace.this.namespace_id]`, so a namespace replacement destroys them
-first. That runs the delete handler (protection check, final snapshot) against the old namespace
-before it is deleted.
+Invoked twice, both with `lifecycle_scope = "CRUD"`:
 
-Invoked by `aws_lambda_invocation.warehouse_ops` (`lifecycle_scope = "CRUD"`). It depends on the
-namespace and workgroup, so Terraform destroys it before them. Its handler:
+- `aws_lambda_invocation.protection_guard`, input `{guard = true, namespace_name,
+  workgroup_name, deletion_protection, final_snapshot, final_snapshot_retention_days}`. It
+  depends on every other module resource, so Terraform creates it last and destroys it first.
+  Create and update do nothing. On delete it raises `DeletionProtected` when
+  `deletion_protection = true`, which fails the destroy before any module resource is removed
+  (FR-029); otherwise, when `final_snapshot` is on, it calls `CreateSnapshot`
+  (`<namespace>-final-<timestamp>`, environment retention) and waits for it, while the declared
+  users, roles and grants still exist.
+- `aws_lambda_invocation.warehouse_ops`, the operations input below. It depends on the namespace
+  and workgroup, so Terraform destroys it before them.
+
+Destroy order: `protection_guard` (protection check, final snapshot) → DNS and alarms →
+`sql_reconcile` delete (drops ledger objects) → `warehouse_ops` delete (schedules, catalog) →
+workgroup, namespace, roles, key.
+
+The guard and both invocations (`warehouse_ops` and `sql_reconcile`) set
+`lifecycle.replace_triggered_by = [aws_redshiftserverless_namespace.this.namespace_id]`, so a
+namespace replacement destroys them first, in the same order, against the old namespace before
+it is deleted.
+
+The operations handler:
 
 - **create**: when `backup_config.restore_from` is set, calls `RestoreFromSnapshot` (serverless or
   provisioned snapshot ARN) or `RestoreFromRecoveryPoint` into the new namespace and waits until it
@@ -129,11 +148,9 @@ namespace and workgroup, so Terraform destroys it before them. Its handler:
   namespace in the Glue Data Catalog (`RegisterNamespace`) when enabled.
 - **update**: applies schedule, retention and registration changes. **Ignores** changes to
   `restore_from` (spec Clarifications Q5).
-- **delete**: when `deletion_protection = true`, raises, which fails the destroy before the
-  namespace is touched (FR-029). Otherwise, unless `environment_type = Ephemeral` (or
-  `final_snapshot = false` under `None`), it calls `CreateSnapshot`
-  (`<namespace>-final-<timestamp>`, environment retention) and waits for it. It then removes the
-  schedule and the catalog registration.
+- **delete**: removes the schedule and the catalog registration. The protection check and the
+  final snapshot are the guard's (`final_snapshot_by_guard = true` in this input), so they have
+  already run.
 
 **Restore and `db_name`**: after a restore, the namespace's database name and admin user come from
 the snapshot. `aws_redshiftserverless_namespace` therefore sets

@@ -5,7 +5,10 @@
 # ----
 
 locals {
-  produced_share_authorizations = var.enabled ? merge([
+  # Only with the Data API executor, which creates the shares during apply. With method = "provider"
+  # or "none" the caller creates them from rendered_sql after apply and then authorizes consumer
+  # accounts itself (aws_redshift_data_share_authorization or the console).
+  produced_share_authorizations = var.enabled && var.sql_execution_config.method == "data_api" ? merge([
     for share, spec in var.database_config.datashares.produce : {
       for c in spec.consumers : "${share}/${c.account_id}" => {
         share   = share

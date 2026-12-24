@@ -147,20 +147,6 @@ data "aws_iam_policy_document" "main" {
     resources = ["arn:${var.partition}:redshift:${var.region}:*:datashare:*/*"]
   }
 
-  # Namespace default role, extra roles and the IdC application role
-  statement {
-    sid       = "PassRoleToRedshift"
-    effect    = "Allow"
-    actions   = ["iam:PassRole"]
-    resources = local.warehouse_role_arns
-
-    condition {
-      test     = "StringEquals"
-      variable = "iam:PassedToService"
-      values   = ["redshift-serverless.amazonaws.com", "redshift.amazonaws.com"]
-    }
-  }
-
   statement {
     sid       = "RedshiftServiceLinkedRole"
     effect    = "Allow"
@@ -285,7 +271,6 @@ data "aws_iam_policy_document" "main" {
       ]
     }
   }
-
 }
 
 data "aws_iam_policy_document" "operations" {
@@ -313,38 +298,6 @@ data "aws_iam_policy_document" "operations" {
       "iam:UpdateRoleDescription",
     ]
     resources = local.module_role_arns
-  }
-
-  dynamic "statement" {
-    for_each = length(var.workload_role_policy_arns) > 0 ? [1] : []
-    content {
-      sid       = "IamWorkloadPolicyAttachment"
-      effect    = "Allow"
-      actions   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
-      resources = [local.workload_role_arn]
-
-      condition {
-        test     = "ArnEquals"
-        variable = "iam:PolicyARN"
-        values   = var.workload_role_policy_arns
-      }
-    }
-  }
-
-  dynamic "statement" {
-    for_each = var.workload_role_permissions_boundary == null ? [] : [1]
-    content {
-      sid       = "IamWorkloadBoundary"
-      effect    = "Allow"
-      actions   = ["iam:DeleteRolePermissionsBoundary", "iam:PutRolePermissionsBoundary"]
-      resources = [local.workload_role_arn]
-
-      condition {
-        test     = "ArnEquals"
-        variable = "iam:PermissionsBoundary"
-        values   = [var.workload_role_permissions_boundary]
-      }
-    }
   }
 
   statement {
@@ -532,6 +485,74 @@ data "aws_iam_policy_document" "operations" {
     resources = ["${format(local.arn_prefix_regional, "events")}:rule/${local.namespace_name}-redshift-events"]
   }
 
+  statement {
+    sid    = "TopicManagement"
+    effect = "Allow"
+    actions = [
+      "sns:CreateTopic",
+      "sns:DeleteTopic",
+      "sns:GetTopicAttributes",
+      "sns:ListTagsForResource",
+      "sns:SetTopicAttributes",
+      "sns:TagResource",
+      "sns:UntagResource",
+    ]
+    resources = ["${format(local.arn_prefix_regional, "sns")}:${var.name_prefix}-alarms"]
+  }
+}
+
+# Statements that grow with the mirrored caller lists (policy ARNs, additional roles) or are
+# optional (boundary, Route 53, S3 Tables egress), kept apart so main and operations stay under
+# the managed policy size limit at the longest names whatever the caller passes
+data "aws_iam_policy_document" "workload" {
+  count = var.enabled ? 1 : 0
+
+  # Namespace default role, extra roles and the IdC application role
+  statement {
+    sid       = "PassRoleToRedshift"
+    effect    = "Allow"
+    actions   = ["iam:PassRole"]
+    resources = local.warehouse_role_arns
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["redshift-serverless.amazonaws.com", "redshift.amazonaws.com"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(var.workload_role_policy_arns) > 0 ? [1] : []
+    content {
+      sid       = "IamWorkloadPolicyAttachment"
+      effect    = "Allow"
+      actions   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+      resources = [local.workload_role_arn]
+
+      condition {
+        test     = "ArnEquals"
+        variable = "iam:PolicyARN"
+        values   = var.workload_role_policy_arns
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.workload_role_permissions_boundary == null ? [] : [1]
+    content {
+      sid       = "IamWorkloadBoundary"
+      effect    = "Allow"
+      actions   = ["iam:DeleteRolePermissionsBoundary", "iam:PutRolePermissionsBoundary"]
+      resources = [local.workload_role_arn]
+
+      condition {
+        test     = "ArnEquals"
+        variable = "iam:PermissionsBoundary"
+        values   = [var.workload_role_permissions_boundary]
+      }
+    }
+  }
+
   dynamic "statement" {
     for_each = var.stable_dns_zone_id != "" ? [1] : []
     content {
@@ -555,19 +576,42 @@ data "aws_iam_policy_document" "operations" {
       resources = ["arn:${var.partition}:route53:::change/*", "arn:${var.partition}:acm:${var.region}:${var.account_id}:certificate/*"]
     }
   }
-  statement {
-    sid    = "TopicManagement"
-    effect = "Allow"
-    actions = [
-      "sns:CreateTopic",
-      "sns:DeleteTopic",
-      "sns:GetTopicAttributes",
-      "sns:ListTagsForResource",
-      "sns:SetTopicAttributes",
-      "sns:TagResource",
-      "sns:UntagResource",
-    ]
-    resources = ["${format(local.arn_prefix_regional, "sns")}:${var.name_prefix}-alarms"]
+
+  # HTTPS egress rule the parent adds to its looked-up database security groups for S3 Tables
+  dynamic "statement" {
+    for_each = var.s3tables_enabled ? [1] : []
+    content {
+      sid    = "Ec2EgressOnDatabaseGroups"
+      effect = "Allow"
+      actions = [
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+      ]
+      resources = ["${format(local.arn_prefix_regional, "ec2")}:security-group/*"]
+
+      condition {
+        test     = "StringEquals"
+        variable = "aws:ResourceTag/${var.networktags_name}"
+        values   = [var.security_group_networktag]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.s3tables_enabled ? [1] : []
+    content {
+      sid    = "Ec2EgressRules"
+      effect = "Allow"
+      actions = [
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+      ]
+      resources = ["${format(local.arn_prefix_regional, "ec2")}:security-group-rule/*"]
+    }
   }
 }
 
@@ -589,40 +633,4 @@ resource "aws_iam_role_policy_attachment" "this" {
 
   role       = var.iam_role_name
   policy_arn = each.value.arn
-}
-
-# HTTPS egress rule the parent adds to its looked-up database security groups for S3 Tables.
-# A separate document keeps main and operations under the managed policy size limit.
-data "aws_iam_policy_document" "network" {
-  count = var.enabled && var.s3tables_enabled ? 1 : 0
-
-  statement {
-    sid    = "Ec2EgressOnDatabaseGroups"
-    effect = "Allow"
-    actions = [
-      "ec2:AuthorizeSecurityGroupEgress",
-      "ec2:RevokeSecurityGroupEgress",
-      "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
-    ]
-    resources = ["${format(local.arn_prefix_regional, "ec2")}:security-group/*"]
-
-    condition {
-      test     = "StringEquals"
-      variable = "aws:ResourceTag/${var.networktags_name}"
-      values   = [var.security_group_networktag]
-    }
-  }
-
-  statement {
-    sid    = "Ec2EgressRules"
-    effect = "Allow"
-    actions = [
-      "ec2:AuthorizeSecurityGroupEgress",
-      "ec2:CreateTags",
-      "ec2:DeleteTags",
-      "ec2:RevokeSecurityGroupEgress",
-      "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
-    ]
-    resources = ["${format(local.arn_prefix_regional, "ec2")}:security-group-rule/*"]
-  }
 }

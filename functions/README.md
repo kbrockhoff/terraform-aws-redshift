@@ -45,14 +45,19 @@ every object the module created or adopted. Each run:
 
 1. reads the current state (users, roles, groups, schemas, datashares) and the ledger;
 2. **creates** declared objects that are missing, **adopts** declared objects that already exist,
-   and **repairs** declared users whose settings drifted (for example `CONNECTION LIMIT`);
+   and **repairs** declared users whose settings drifted (for example `CONNECTION LIMIT`). A
+   changed setting of an existing consumer database (producer or share), S3 Tables schema (link
+   database, region, catalog) or Identity Center provider fails with `ReconcileFailed`: rename
+   the object, or remove and re-add it in separate applies;
 3. **drops**, in reverse dependency order, ledger objects no longer declared.
 
 Objects that are not in the ledger are never dropped, so users and grants made by hand survive.
-Grants, S3 Tables usage, datashare `ALL TABLES` and IdC role grants are trusted from the ledger
-and not re-checked. Statements run in transactional batches of up to 40; Identity Center
-provider, datashare database and external schema statements run on their own because Redshift
-does not allow them in a transaction.
+Grants, S3 Tables usage and datashare `ALL TABLES` are trusted from the ledger and not re-checked,
+except that they are re-issued when the role, schema or datashare they depend on is recreated in
+the same run. Statements run in transactional batches of up to 40, each batch carrying the ledger
+rows for the objects it creates, so a later failure never leaves created objects unrecorded.
+Identity Center provider, datashare database and external schema statements run on their own
+(Redshift does not allow them in a transaction), each followed by its own ledger row.
 
 On `delete` (the module stops declaring objects, or the warehouse is destroyed or replaced),
 the function drops every ledger object still present, in reverse order. When there is no ledger
@@ -74,8 +79,8 @@ Performs namespace operations Terraform resources do not cover. Created when a r
 snapshot schedule, final snapshot, deletion protection, catalog registration, endpoint access,
 custom domain or manual snapshot is configured. It also gates the workgroup: Terraform invokes it
 after endpoint access, custom domain and manual snapshots and before the usage limits, and every
-action except a refused delete first waits for the namespace and workgroup to read `AVAILABLE` on
-two consecutive polls, so the `MODIFYING` window a usage limit opens never reaches another
+action except a refused delete (and a create with a restore, which restores first) waits for the
+namespace and workgroup to read `AVAILABLE` on two consecutive polls, so the `MODIFYING` window a usage limit opens never reaches another
 workgroup operation, in apply or destroy order.
 
 ### Input
@@ -93,13 +98,17 @@ workgroup operation, in apply or destroy order.
 ### Behaviour
 
 - **create**: restores into the new namespace when `restore_from` is set, waits for it to be
-  available and re-applies the expected KMS key, IAM roles, default role, log exports and admin
-  password management; then reconciles schedules and catalog registration.
-- **update**: reconciles schedules (create, update, delete by label) and catalog registration.
-  A changed `restore_from` is logged and ignored.
+  available and re-applies the expected IAM roles and default role, KMS key and log exports
+  (one update each, as the API requires) and admin password management; then reconciles
+  schedules and catalog registration. A retry after a timed-out create finds the function's own
+  `restore_started` log line for that namespace and resumes waiting instead of restoring twice.
+- **update**: reconciles schedules (create, update, delete by label) and catalog registration;
+  a scheduled action that already exists under the generated name is adopted, and labels that
+  generate the same name are refused. A changed `restore_from` is logged and ignored.
 - **guard** (input `guard = true`, a second invocation named `protection_guard`): does nothing
   on create and update. On delete it raises `DeletionProtected` when protection is on; otherwise
-  it takes the final snapshot `<namespace>-final-<yyyymmddhhmmss>` and waits for it. It depends
+  it takes the final snapshot `<namespace>-final-<yyyymmddhhmmss>` and waits for it (a final
+  snapshot still `CREATING` from a timed-out attempt is waited on, not duplicated). It depends
   on every other module resource, so Terraform destroys it first: a refused destroy or
   replacement removes nothing, and the snapshot is taken before the SQL executor drops the
   users, roles and grants it created.
@@ -116,15 +125,17 @@ workgroup operation, in apply or destroy order.
 Namespace get, update, restore and snapshot actions on the module namespace, scheduled action
 management, `iam:PassRole` of the snapshot scheduler role to `scheduler.redshift.amazonaws.com`,
 the Redshift-managed secret (`secret:redshift!*`) and `GetRandomPassword` for password
-management after a restore, catalog register and deregister, the module key, and its own log
-group.
+management after a restore, `iam:PassRole` of the namespace roles to Redshift Serverless (the
+re-apply after a restore), catalog register and deregister, the module key, and its own log group
+(including `logs:FilterLogEvents`, to find its restore marker).
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 |---------|---------------|
 | `DeletionProtected` on destroy or rename | Set `backup_config.deletion_protection = false`, apply, then destroy or rename. |
-| `OperationTimeout ... run terraform apply again` | A restore or snapshot outlasted the 15-minute Lambda limit. It continues in AWS; the next apply resumes it. |
+| `OperationTimeout ... run terraform apply again` (or `... before the Lambda time limit`) | A restore or snapshot outlasted the 15-minute Lambda limit. It continues in AWS; the next apply resumes it without starting it again. |
+| `ReconcileFailed: ledger update "..." failed` | Objects in a transactional batch rolled back with it; an object created on its own (provider, datashare database, external schema) stays and is adopted on the next apply. Apply again. |
 | `ReconcileFailed: statement #N "..." failed: ...` | A declared object conflicts with the database (for example a grant on a missing table). Fix the declaration or the database and apply again; earlier batches stay applied. |
 | `OperationTimeout ... not AVAILABLE after 600 s` | The workgroup stayed busy for 10 minutes (a long modification in progress). Apply again once it is `AVAILABLE`. |
 | `AccessDenied` that clears on a second apply | A role policy created in the same apply had not reached IAM; both functions retry access denied errors for 5 minutes, which covers almost every case. |

@@ -227,8 +227,10 @@ what is created.
 - **Reconciles, not replays.** The Lambda reads the current state from system
   tables (`pg_user`, `svv_roles`, `svv_datashares` and so on), works out the
   difference, and runs only the statements needed. Re-running with the same
-  input changes nothing, and objects changed by hand outside Terraform are put
-  back on the next apply.
+  input changes nothing, and declared objects changed by hand outside Terraform
+  are put back on the next reconciliation: the next apply in which the
+  declarations or other inputs change. An apply with no such change does not
+  run the Lambda.
 - **Authentication.** Temporary credentials through the Data API's IAM
   authentication (serverless `GetCredentials`, provisioned
   `GetClusterCredentials`) by default; the admin secret in Secrets Manager as an
@@ -281,8 +283,9 @@ given.
    with set retention.
 2. `examples/complete` also shows usage limits, scheduled snapshots, restore
    from a snapshot, endpoint access, Identity Center and a datashare.
-3. Destroying a Production deployment is blocked, and every deployment that
-   allows destroy takes a final snapshot first.
+3. Destroying a Production deployment is blocked, and a deployment that allows
+   destroy takes a final snapshot first when `final_snapshot` is enabled (the
+   default for every profile except Ephemeral).
 4. A second `terraform plan` after apply shows no changes.
 5. `terraform test` covers defaults, validation, each `environment_type` and the
    known regressions listed below.

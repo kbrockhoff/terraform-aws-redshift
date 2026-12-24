@@ -1,14 +1,27 @@
-# Sandbox deployer role for the Security Validation run (T056): a role carrying the
-# modules/deployer policies for the fixed test names, which the example tests assume through
-# deployer_role_arn. Apply with the caller's admin credentials, then run the tests with:
+# Sandbox deployer roles for the Security Validation run (T056): roles carrying the
+# modules/deployer policies for the fixed test names, which the apply tests assume through
+# deployer_role_arn. Apply with the caller's admin credentials, then run the apply tests
+# (make test is plan-only) from the repository root:
 #
-#   TEST_NAME_SUFFIX=<name_suffix> \
-#   TEST_DEPLOYER_ROLE_ARN=$(terraform output -raw role_arn) \
-#   TEST_DNS_ZONE_ID=$(terraform output -raw dns_zone_id) make test
+#   terraform -chdir=test/fixtures/deployer-role init
+#   terraform -chdir=test/fixtures/deployer-role apply -var name_suffix=<name_suffix> \
+#     -var trusted_principal_arn=<arn of the identity running the tests>
+#   export TEST_NAME_SUFFIX=<name_suffix>
+#   export TEST_DEPLOYER_ROLE_ARN=$(terraform -chdir=test/fixtures/deployer-role output -raw role_arn)
+#   export TEST_COMPLETE_DEPLOYER_ROLE_ARN=$(terraform -chdir=test/fixtures/deployer-role output -raw complete_role_arn)
+#   export TEST_DNS_ZONE_ID=$(terraform -chdir=test/fixtures/deployer-role output -raw dns_zone_id)
+#   make test-defaults
+#   make test-complete
+#   make test-apply RUN=TestRestoreFromSnapshot
 #
-# The role must also be a Lake Formation administrator for the S3 Tables grants (account-wide
-# setting, managed outside Terraform so the existing admin list is never overwritten).
-# Destroy this fixture after the run.
+# Each deployment gets three managed policies (main, operations, workload) and a role holds 10
+# managed policies by default, so the six deployments are split over two roles of three each:
+# role_arn for the defaults and restore tests, complete_role_arn for the complete test
+# (including its rename and the restore at its end).
+#
+# The roles must also be Lake Formation administrators for the S3 Tables grants (account-wide
+# setting, managed outside Terraform so the existing admin list is never overwritten); only the
+# complete role uses S3 Tables. Destroy this fixture after the run.
 
 terraform {
   required_version = ">= 1.11"
@@ -62,13 +75,22 @@ locals {
   account_id = data.aws_caller_identity.current.account_id
 
   # One deployer policy set per namespace the deployer-role tests create: defaults, complete,
-  # complete after its rename, and the restore. The rename is mirrored through name_prefix
-  # because the namespace name is the same and policy names derive from name_prefix.
+  # complete after its rename, the restore at the end of the complete test, and the restore
+  # test's source and destination. The rename is mirrored through name_prefix because the
+  # namespace name is the same and policy names derive from name_prefix. role picks the IAM
+  # role: at most three deployments per role keeps each under 10 managed policies.
   deployments = {
-    def                               = { s3tables = false, dns = false }
-    comp                              = { s3tables = true, dns = true }
-    "comp-${var.name_suffix}-renamed" = { s3tables = true, dns = true }
-    rst                               = { s3tables = false, dns = false }
+    def                               = { role = "default", s3tables = false, dns = false }
+    rsrc                              = { role = "default", s3tables = false, dns = false }
+    rdst                              = { role = "default", s3tables = false, dns = false }
+    comp                              = { role = "complete", s3tables = true, dns = true }
+    "comp-${var.name_suffix}-renamed" = { role = "complete", s3tables = true, dns = true }
+    rst                               = { role = "complete", s3tables = false, dns = false }
+  }
+
+  roles = {
+    default  = "redshift-test-deployer-${var.name_suffix}"
+    complete = "redshift-test-deployer-comp-${var.name_suffix}"
   }
 }
 
@@ -100,8 +122,10 @@ data "aws_iam_policy_document" "trust" {
 }
 
 resource "aws_iam_role" "deployer" {
-  name                 = "redshift-test-deployer-${var.name_suffix}"
-  description          = "Sandbox role carrying the terraform-aws-redshift deployer policies for a test run"
+  for_each = local.roles
+
+  name                 = each.value
+  description          = "Sandbox role carrying the terraform-aws-redshift deployer policies for a test run (${each.key})"
   assume_role_policy   = data.aws_iam_policy_document.trust.json
   max_session_duration = 3600
 }
@@ -111,7 +135,7 @@ module "deployer" {
   for_each = local.deployments
 
   name_prefix        = startswith(each.key, "comp-") ? each.key : "${each.key}-${var.name_suffix}"
-  iam_role_name      = aws_iam_role.deployer.name
+  iam_role_name      = aws_iam_role.deployer[each.value.role].name
   partition          = data.aws_partition.current.partition
   region             = data.aws_region.current.region
   account_id         = local.account_id
@@ -120,7 +144,13 @@ module "deployer" {
 }
 
 output "role_arn" {
-  value = aws_iam_role.deployer.arn
+  description = "Deployer role for the defaults and restore tests (TEST_DEPLOYER_ROLE_ARN)"
+  value       = aws_iam_role.deployer["default"].arn
+}
+
+output "complete_role_arn" {
+  description = "Deployer role for the complete test (TEST_COMPLETE_DEPLOYER_ROLE_ARN)"
+  value       = aws_iam_role.deployer["complete"].arn
 }
 
 output "dns_zone_id" {
@@ -129,4 +159,10 @@ output "dns_zone_id" {
 
 output "policy_names" {
   value = { for k, m in module.deployer : k => m.policy_names }
+}
+
+# The single role of earlier runs becomes the default role
+moved {
+  from = aws_iam_role.deployer
+  to   = aws_iam_role.deployer["default"]
 }

@@ -110,27 +110,33 @@ the ledger. Undeclared objects from the snapshot are never touched.
 
 ### 3.4 Destroy or namespace replacement
 
-Terraform destroys dependents first:
+Terraform destroys dependents first. The `protection_guard` invocation of `warehouse_ops`
+depends on every other module resource, so it is created last and destroyed first:
 
-1. DNS and alarms are destroyed.
-2. `sql_executor` (`delete`) drops ledger objects in reverse dependency order (shares, schemas,
+1. `protection_guard` (`delete`), with input `{guard, namespace_name, workgroup_name,
+   deletion_protection, final_snapshot, final_snapshot_retention_days}`:
+   - If `deletion_protection` is on, it raises `DeletionProtected` and the destroy stops here,
+     before any module resource is removed.
+   - Otherwise, when `final_snapshot` is on (off for Ephemeral by default), it creates
+     `<ns>-final-<UTC timestamp>` with the environment retention and waits for `AVAILABLE`.
+     The warehouse is still whole at this point: the declared users, roles and grants are in
+     the snapshot.
+   - Create and update do nothing.
+2. DNS and alarms are destroyed.
+3. `sql_executor` (`delete`) drops ledger objects in reverse dependency order (shares, schemas,
    grants, users, roles, identity provider). It keeps `module_admin` and the ledger schema; they
    go with the namespace.
-3. `warehouse_ops` (`delete`):
-   - If `deletion_protection` is on, it raises `DeletionProtected` and the destroy stops here;
-     the namespace is untouched.
-   - Otherwise, unless Ephemeral (or final snapshots are disabled), it creates
-     `<ns>-final-<UTC timestamp>` with the environment retention and waits for `AVAILABLE`.
-   - It then deletes the schedules and deregisters from the catalog.
-4. The workgroup, namespace, roles, log groups and key are destroyed. The key enters its
+4. `warehouse_ops` (`delete`) deletes the schedules and deregisters from the catalog. Its input
+   carries `final_snapshot_by_guard = true`, so it takes no snapshot of its own.
+5. The workgroup, namespace, roles, log groups and key are destroyed. The key enters its
    deletion window.
 
 To decommission Production: set `backup_config.deletion_protection = false`, apply (this updates
-the operations input), then destroy.
+the guard input), then destroy.
 
-Namespace replacement follows the same order because both invocations are replaced with the
-namespace (`replace_triggered_by` on `namespace_id`). The protection check and final snapshot
-therefore run against the old namespace before it is deleted.
+Namespace replacement follows the same order because the guard and both invocations are
+replaced with the namespace (`replace_triggered_by` on `namespace_id`). The protection check
+and final snapshot therefore run against the old namespace before anything is removed.
 
 ## 4. Network Paths
 

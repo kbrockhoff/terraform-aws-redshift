@@ -14,12 +14,12 @@ output "connection_info" {
     stable_dns_name  = local.stable_dns_name
     endpoint_address = local.endpoint_address
     port             = var.serverless_config.port
-    database_name    = var.database_config.db_name
+    database_name    = aws_redshiftserverless_namespace.this[0].db_name
     deployment_type  = var.deployment_type
     workgroup_name   = aws_redshiftserverless_workgroup.this[0].workgroup_name
     namespace_name   = aws_redshiftserverless_namespace.this[0].namespace_name
     admin_secret_arn = local.admin_secret_arn
-    jdbc_url         = "jdbc:redshift://${local.connect_host}:${var.serverless_config.port}/${var.database_config.db_name}"
+    jdbc_url         = "jdbc:redshift://${local.connect_host}:${var.serverless_config.port}/${aws_redshiftserverless_namespace.this[0].db_name}"
   } : null
 }
 
