@@ -19,9 +19,10 @@
 # role_arn for the defaults and restore tests, complete_role_arn for the complete test
 # (including its rename and the restore at its end).
 #
-# The roles must also be Lake Formation administrators for the S3 Tables grants (account-wide
-# setting, managed outside Terraform so the existing admin list is never overwritten); only the
-# complete role uses S3 Tables. Destroy this fixture after the run.
+# The roles are not Lake Formation administrators: the complete example makes its Lake Formation
+# grants with the caller's credentials, outside the module (separation of duties). Only the
+# complete role uses S3 Tables, and it creates the resource links through the account default
+# CREATE_DATABASE grant to IAMAllowedPrincipals. Destroy this fixture after the run.
 
 terraform {
   required_version = ">= 1.11"

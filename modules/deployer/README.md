@@ -36,7 +36,7 @@ Three policies are created, always with the same keys so `policy_arns` can be at
 `for_each`:
 
 - `main`: Redshift Serverless, EC2 reads and managed VPC endpoints, data sharing, Identity
-  Center and the S3 Tables catalog (Glue resource links, Lake Formation grants).
+  Center and the S3 Tables Glue resource links. It has no Lake Formation permissions.
 - `operations`: the module's IAM roles, Lambda functions, logs, KMS, alarms, the EventBridge
   rule, SNS and the managed admin secret.
 - `workload`: everything that grows with the mirrored lists or is optional: `iam:PassRole` to
@@ -92,7 +92,7 @@ next parent state need:
 - Namespace, workgroup, snapshot and managed endpoint ARNs end in AWS-generated IDs, so they
   are scoped to the account and region.
 - Usage limits, authentication profiles, `DescribeDataShares`, `GetRandomPassword`, the EC2
-  reads and Lake Formation grants have no resource-level permissions and use `*`.
+  reads have no resource-level permissions and use `*`.
 - Redshift-managed VPC endpoints are created as the caller, which needs `ec2:CreateVpcEndpoint`,
   `ec2:ModifyVpcEndpoint` and `ec2:DeleteVpcEndpoints` in the account.
 - Consumed datashares and the Identity Center application can live in another account, so
@@ -100,8 +100,13 @@ next parent state need:
 - `kms:Decrypt`, `kms:Encrypt` and `kms:GenerateDataKey` are allowed only through Lambda,
   Redshift Serverless and Secrets Manager. Those services use the module key as the caller
   while they create the function environment and the managed admin secret.
-- With `s3tables_enabled`, the pipeline role must also be a Lake Formation data lake
-  administrator, or hold grantable permissions on the S3 Tables catalog.
+- The policies grant no `lakeformation:*` action, and the pipeline role should not be a Lake
+  Formation administrator. For separation of duties, a Lake Formation administrator makes the
+  S3 Tables grants outside the pipeline, from the parent's `lakeformation_grants_required`
+  output (see the parent README, "S3 Tables and Lake Formation"). With `s3tables_enabled`, the
+  pipeline role needs Lake Formation `CREATE_DATABASE` on the account's catalog to create the
+  resource links. The account default grants it through `IAMAllowedPrincipals`. If that default
+  was removed, the Lake Formation administrator grants it to the pipeline role.
 
 <!-- BEGIN_TF_DOCS -->
 ## Requirements
@@ -141,7 +146,7 @@ No modules.
 | <a name="input_name"></a> [name](#input\_name) | Mirror of the parent's name: namespace, workgroup, role and function names are <name\_prefix>-<name>, or <name\_prefix> when null. | `string` | `null` | no |
 | <a name="input_networktags_name"></a> [networktags\_name](#input\_networktags\_name) | Mirror of the parent's networktags\_name: tag key of the looked-up database security groups. | `string` | `"NetworkTags"` | no |
 | <a name="input_partition"></a> [partition](#input\_partition) | AWS partition | `string` | `"aws"` | no |
-| <a name="input_s3tables_enabled"></a> [s3tables\_enabled](#input\_s3tables\_enabled) | Mirror of the parent's s3tables\_config.enabled: grants the Glue resource link and Lake Formation permissions. | `bool` | `false` | no |
+| <a name="input_s3tables_enabled"></a> [s3tables\_enabled](#input\_s3tables\_enabled) | Mirror of the parent's s3tables\_config.enabled: grants the Glue resource link and S3 Tables security group egress permissions (no Lake Formation permissions). | `bool` | `false` | no |
 | <a name="input_security_group_networktag"></a> [security\_group\_networktag](#input\_security\_group\_networktag) | Mirror of the parent's network\_config.security\_group\_networktag: only security groups with this tag value get the S3 Tables egress rule. | `string` | `"database"` | no |
 | <a name="input_stable_dns_zone_id"></a> [stable\_dns\_zone\_id](#input\_stable\_dns\_zone\_id) | Mirror of the parent's stable\_dns\_config.zone\_id when stable DNS is enabled; empty grants no Route 53 access. | `string` | `""` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags/labels to apply to all resources. | `map(string)` | `{}` | no |

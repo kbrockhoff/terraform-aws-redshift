@@ -89,9 +89,6 @@ resource "aws_lambda_invocation" "sql_reconcile" {
     aws_iam_role_policy.sql_executor,
     aws_redshift_idc_application.this,
     aws_redshift_data_share_consumer_association.this,
-    aws_lakeformation_permissions.s3tables_link,
-    aws_lakeformation_permissions.s3tables_target_database,
-    aws_lakeformation_permissions.s3tables_tables,
     aws_iam_role_policy.s3tables_read,
     # CREATE EXTERNAL SCHEMA reaches the Glue Data Catalog through the workgroup's VPC
     aws_vpc_security_group_egress_rule.s3tables_https,

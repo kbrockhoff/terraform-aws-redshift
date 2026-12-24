@@ -1,6 +1,7 @@
 package test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -110,7 +111,12 @@ func TestCompleteExamplePlan(t *testing.T) {
 	}
 	assert.Len(t, plannedOfType(plan, "aws_redshiftserverless_usage_limit"), 2)
 	assert.Len(t, plannedOfType(plan, "aws_redshiftserverless_endpoint_access"), 1)
-	assert.Len(t, plannedOfType(plan, "aws_lakeformation_permissions"), 3)
+	// Separation of duties: the module makes no Lake Formation grants; the example's
+	// administrator-side resources make one per lakeformation_grants_required entry
+	assert.Empty(t, plannedOfType(plan, "aws_lakeformation_permissions"), "module grants nothing in Lake Formation")
+	for _, key := range []string{"sales_lake/link", "sales_lake/namespace", "sales_lake/table/orders"} {
+		mustPlan(t, plan, fmt.Sprintf("aws_lakeformation_permissions.s3tables[%q]", key))
+	}
 
 	// The S3 Tables egress rule opens 443 on every looked-up database security group, and only those
 	wg := mustPlan(t, plan, "module.main.aws_redshiftserverless_workgroup.this[0]")
@@ -188,7 +194,7 @@ func TestS3TablesEgressSkipsSuppliedSecurityGroups(t *testing.T) {
 		"network_config":  map[string]interface{}{"security_group_ids": []string{"sg-0123456789abcdef0"}},
 	})
 	assert.Empty(t, plannedOfType(plan, "aws_vpc_security_group_egress_rule"), "supplied groups are never modified")
-	assert.NotEmpty(t, plannedOfType(plan, "aws_lakeformation_permissions"), "S3 Tables access still planned")
+	mustPlan(t, plan, `module.main.aws_glue_catalog_database.s3tables_link["sales_lake"]`)
 }
 
 func TestQueryTimeoutConfigured(t *testing.T) {

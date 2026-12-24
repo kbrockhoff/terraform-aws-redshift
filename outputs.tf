@@ -132,6 +132,49 @@ output "s3tables_external_schemas" {
   value       = { for schema, n in local.s3tables_namespaces : schema => n.link_database }
 }
 
+output "lakeformation_grants_required" {
+  description = <<-EOT
+    Lake Formation grants a Lake Formation administrator must make, outside this module, before
+    an S3 Tables entry's lakeformation_granted is set. Keyed by "<schema>/link", "<schema>/namespace"
+    and "<schema>/table/<table>" (or "<schema>/tables" when all tables are read). Each value names
+    the principal, permissions, catalog ID, database, and table (null for a database grant;
+    table_wildcard = true for all tables).
+  EOT
+  value = merge([
+    for schema, n in local.s3tables_namespaces : merge(
+      {
+        "${schema}/link" = {
+          principal_arn  = aws_iam_role.workload[0].arn
+          permissions    = ["DESCRIBE"]
+          catalog_id     = local.account_id
+          database_name  = aws_glue_catalog_database.s3tables_link[schema].name
+          table_name     = null
+          table_wildcard = false
+        }
+        "${schema}/namespace" = {
+          principal_arn  = aws_iam_role.workload[0].arn
+          permissions    = ["DESCRIBE"]
+          catalog_id     = "${n.bucket_owner}:s3tablescatalog/${n.bucket_name}"
+          database_name  = n.namespace
+          table_name     = null
+          table_wildcard = false
+        }
+      },
+      # "*" stands for all tables in the namespace
+      {
+        for t in n.tables == null ? ["*"] : n.tables : (t == "*" ? "${schema}/tables" : "${schema}/table/${t}") => {
+          principal_arn  = aws_iam_role.workload[0].arn
+          permissions    = ["DESCRIBE", "SELECT"]
+          catalog_id     = "${n.bucket_owner}:s3tablescatalog/${n.bucket_name}"
+          database_name  = n.namespace
+          table_name     = t == "*" ? null : t
+          table_wildcard = t == "*"
+        }
+      },
+    )
+  ]...)
+}
+
 # ----
 # Encryption
 # ----

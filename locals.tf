@@ -250,20 +250,21 @@ locals {
     users      = var.database_config.users
     groups     = var.database_config.groups
     datashares = var.database_config.datashares
+    # Only entries whose Lake Formation grants are in place: CREATE EXTERNAL SCHEMA fails without them
     s3tables_schemas = [
       for schema, n in local.s3tables_namespaces : {
         schema         = schema
         link_database  = n.link_database
         region         = local.region
         grant_to_roles = n.grant_to_roles
-      }
+      } if n.lakeformation_granted
     ]
   }
   declaration_hash = sha256(jsonencode(local.database_declaration))
   has_declaration = (
     length(var.database_config.roles) + length(var.database_config.users) + length(var.database_config.groups) +
     length(var.database_config.datashares.produce) + length(var.database_config.datashares.consume) +
-    length(local.s3tables_namespaces) + length(var.idc_config.group_role_mappings)
+    length(local.database_declaration.s3tables_schemas) + length(var.idc_config.group_role_mappings)
   ) > 0 || local.idc_enabled
 
   sql_executor_function_name  = "${local.namespace_name}-sql-executor"

@@ -160,13 +160,16 @@ func waitWorkgroupAvailable(t *testing.T, cfg aws.Config, workgroup string, time
 	})
 }
 
-// managedResources lists the managed resources in state. Data sources are left out: Terraform
+// managedResources lists the module's managed resources in state. Data sources are left out: Terraform
 // drops them from state when an apply or destroy stops partway.
 func managedResources(t *testing.T, opts *terraform.Options) []string {
 	t.Helper()
 	var out []string
 	for _, addr := range strings.Split(terraform.RunTerraformCommand(t, opts, "state", "list"), "\n") {
-		if addr != "" && !strings.HasPrefix(addr, "data.") && !strings.Contains(addr, ".data.") {
+		// Only the module's resources: deletion protection guards those. The example's own
+		// fixtures, such as the Lake Formation administrator's grants, sit outside the module and
+		// are destroyed before the guard refuses.
+		if strings.HasPrefix(addr, "module.main.") && !strings.Contains(addr, ".data.") {
 			out = append(out, addr)
 		}
 	}

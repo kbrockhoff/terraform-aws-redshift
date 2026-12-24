@@ -196,7 +196,70 @@ not checked for drift.
 | Stable DNS name | `stable_dns_config = { enabled = true, zone_id = "..." }` | CNAME that survives replacement; `certificate_arn` adds a Redshift custom domain for TLS hostname validation. |
 | IAM Identity Center | `idc_config = { enabled = true, instance_arn = "..." }` | Creates the Redshift IdC application; `group_role_mappings` grants database roles to IdC groups. |
 | Glue Data Catalog | `catalog_config = { enabled = true }` | Registers the namespace with the catalog of `consumer_account_id` (default: this account). Accepting the invitation is a manual step in the consumer account. |
-| S3 Tables (read only) | `s3tables_config = { enabled = true, namespaces = [...] }` | Creates a Glue resource link, Lake Formation grants and an external schema per entry; the link is named `<warehouse namespace name>_<schema>` from the entry's schema name (`schema_name`, or `namespace`), lowercased with `-` and `$` replaced by `_`. The table bucket must be in the warehouse region and the account needs the S3 Tables integration with AWS analytics services. |
+| S3 Tables (read only) | `s3tables_config = { enabled = true, namespaces = [...] }` | Creates a Glue resource link per entry, and an external schema once the entry's `lakeformation_granted` is set. The Lake Formation grants are made outside the module (see [S3 Tables and Lake Formation](#s3-tables-and-lake-formation)). The link is named `<warehouse namespace name>_<schema>` from the entry's schema name (`schema_name`, or `namespace`), lowercased with `-` and `$` replaced by `_`. The table bucket must be in the warehouse region and the account needs the S3 Tables integration with AWS analytics services. |
+
+## S3 Tables and Lake Formation
+
+The module makes **no Lake Formation changes**. Lake Formation permissions decide who can read
+which data, so separation of duties (for example SOC 2 change management and least privilege)
+keeps them with a Lake Formation administrator, outside the pipeline that deploys this module.
+Neither the module nor its `modules/deployer` policies call `lakeformation:GrantPermissions` or
+`lakeformation:RevokePermissions`, and the pipeline role does not need to be a Lake Formation
+administrator.
+
+Enabling S3 Tables access for an entry takes two applies with a Lake Formation step between them:
+
+1. **Apply with `lakeformation_granted = false`** (the default). The module creates the workload
+   role, the Glue resource link, the workload role's IAM read policy and the security group
+   egress rule. It does not create the external schema yet. The `lakeformation_grants_required`
+   output lists the grants to make.
+2. **The Lake Formation administrator grants**, for each entry, to the workload role
+   (`workload_role_arn`):
+
+   | Grant | Permissions | Resource |
+   |-------|-------------|----------|
+   | `<schema>/link` | `DESCRIBE` | Database `<link database>` in this account's catalog (the resource link) |
+   | `<schema>/namespace` | `DESCRIBE` | Database `<namespace>` in catalog `<bucket owner>:s3tablescatalog/<bucket>` |
+   | `<schema>/table/<table>` or `<schema>/tables` | `DESCRIBE`, `SELECT` | The listed tables, or all tables in the namespace, in the same catalog |
+
+   For example, with the AWS CLI:
+
+   ```sh
+   terraform output -json lakeformation_grants_required | jq -c 'to_entries[].value' |
+   while read -r g; do
+     principal=$(jq -r .principal_arn <<<"$g")
+     resource=$(jq -c 'if .table_wildcard then {Table: {CatalogId: .catalog_id, DatabaseName: .database_name, TableWildcard: {}}}
+       elif .table_name then {Table: {CatalogId: .catalog_id, DatabaseName: .database_name, Name: .table_name}}
+       else {Database: {CatalogId: .catalog_id, Name: .database_name}} end' <<<"$g")
+     aws lakeformation grant-permissions \
+       --principal DataLakePrincipalIdentifier="$principal" \
+       --permissions $(jq -r '.permissions | join(" ")' <<<"$g") \
+       --resource "$resource"
+   done
+   ```
+
+   The `aws_lakeformation_permissions` resources in `examples/complete` do the same from the
+   administrator's side, with a provider that uses the administrator's credentials.
+3. **Apply again with `lakeformation_granted = true`** on the entry. The SQL executor creates the
+   external schema and grants `USAGE` to the entry's `grant_to_roles`.
+
+Lake Formation prerequisites that also stay with the administrator:
+
+- The S3 Tables integration with AWS analytics services is enabled, so the table buckets appear in
+  `s3tablescatalog` under Lake Formation.
+- The pipeline role can create databases (the resource links) in this account's catalog: Lake
+  Formation `CREATE_DATABASE` on the catalog. The account default grants it through
+  `IAMAllowedPrincipals`. If that default was removed, grant it to the pipeline role.
+- The grants name the workload role and the resource link, which only exist after step 1, and
+  both are replaced when `name` or `name_prefix` changes. Before such a rename, set
+  `lakeformation_granted = false`, then repeat steps 2 and 3 for the new names. Removing an
+  entry, or destroying the module, leaves the administrator's grants on deleted resources. The
+  administrator revokes them.
+
+Upgrading from 0.1.0, which made the grants itself: the module forgets those grants without
+revoking them (`removed` blocks), so queries keep working. Hand them to the Lake Formation
+administrator and set `lakeformation_granted = true` on each entry in the same apply. Otherwise
+the SQL executor drops the external schemas.
 
 ## Known AWS Behaviours
 
@@ -237,7 +300,7 @@ This eliminates the need to manage different subnet IDs variable values for each
 | Name | Version |
 | ---- | ------- |
 | <a name="provider_archive"></a> [archive](#provider\_archive) | >= 2.4 |
-| <a name="provider_aws"></a> [aws](#provider\_aws) | 6.75.0 |
+| <a name="provider_aws"></a> [aws](#provider\_aws) | >= 6.28 |
 
 ## Modules
 
@@ -276,9 +339,6 @@ This eliminates the need to manage different subnet IDs variable values for each
 | [aws_iam_role_policy_attachment.workload](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_kms_alias.main](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_alias) | resource |
 | [aws_kms_key.main](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_key) | resource |
-| [aws_lakeformation_permissions.s3tables_link](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
-| [aws_lakeformation_permissions.s3tables_tables](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
-| [aws_lakeformation_permissions.s3tables_target_database](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
 | [aws_lambda_function.sql_executor](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_function) | resource |
 | [aws_lambda_function.warehouse_ops](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_function) | resource |
 | [aws_lambda_invocation.protection_guard](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_invocation) | resource |
@@ -324,7 +384,7 @@ This eliminates the need to manage different subnet IDs variable values for each
 | <a name="input_name"></a> [name](#input\_name) | Optional name appended to name\_prefix for the namespace and workgroup. When null, both are named name\_prefix. name\_prefix-name is at most 48 characters, so every name derived from it (roles, functions, rules) fits its AWS limit. | `string` | `null` | no |
 | <a name="input_network_config"></a> [network\_config](#input\_network\_config) | Network placement. When subnet\_ids or security\_group\_ids are empty, the module looks them up by<br/>the networktags\_name tag (subnets tagged subnet\_networktag, security groups tagged<br/>security\_group\_networktag), optionally within vpc\_id. The module never creates security groups;<br/>with s3tables\_config enabled it adds an HTTPS (443) egress rule to the looked-up groups. | <pre>object({<br/>    vpc_id                    = optional(string)<br/>    subnet_ids                = optional(list(string), [])<br/>    subnet_networktag         = optional(string, "private")<br/>    security_group_ids        = optional(list(string), [])<br/>    security_group_networktag = optional(string, "database")<br/>  })</pre> | `{}` | no |
 | <a name="input_networktags_name"></a> [networktags\_name](#input\_networktags\_name) | Name of the network tags key used for subnet classification | `string` | `"NetworkTags"` | no |
-| <a name="input_s3tables_config"></a> [s3tables\_config](#input\_s3tables\_config) | Optional read-only access to Amazon S3 Tables namespaces through Glue resource links and Lake Formation grants. Off by default. | <pre>object({<br/>    enabled = optional(bool, false)<br/>    namespaces = optional(list(object({<br/>      table_bucket_arn = string<br/>      namespace        = string<br/>      tables           = optional(list(string))<br/>      schema_name      = optional(string)<br/>      grant_to_roles   = optional(list(string), [])<br/>    })), [])<br/>  })</pre> | `{}` | no |
+| <a name="input_s3tables_config"></a> [s3tables\_config](#input\_s3tables\_config) | Optional read-only access to Amazon S3 Tables namespaces through Glue resource links. Off by default.<br/>The module makes no Lake Formation changes: a Lake Formation administrator grants the workload<br/>role the permissions listed in the lakeformation\_grants\_required output, then sets<br/>lakeformation\_granted on the entry so the module creates its external schema. | <pre>object({<br/>    enabled = optional(bool, false)<br/>    namespaces = optional(list(object({<br/>      table_bucket_arn      = string<br/>      namespace             = string<br/>      tables                = optional(list(string))<br/>      schema_name           = optional(string)<br/>      grant_to_roles        = optional(list(string), [])<br/>      lakeformation_granted = optional(bool, false)<br/>    })), [])<br/>  })</pre> | `{}` | no |
 | <a name="input_serverless_config"></a> [serverless\_config](#input\_serverless\_config) | Serverless workgroup settings. Null attributes use the environment default.<br/>base\_capacity: RPUs (4, or a multiple of 8 from 8 to 1024). Exclusive with price\_performance\_target.<br/>max\_capacity: RPU ceiling (>= base\_capacity, <= 1024).<br/>price\_performance\_target: AI-driven scaling instead of a fixed base capacity (level 1, 25, 50, 75 or 100).<br/>config\_parameters: overrides for the workgroup parameters; the module always sends the full set. | <pre>object({<br/>    base_capacity = optional(number)<br/>    max_capacity  = optional(number)<br/>    price_performance_target = optional(object({<br/>      enabled = bool<br/>      level   = number<br/>    }))<br/>    port                 = optional(number, 5439)<br/>    track_name           = optional(string, "current")<br/>    publicly_accessible  = optional(bool, false)<br/>    enhanced_vpc_routing = optional(bool, true)<br/>    config_parameters    = optional(map(string), {})<br/>  })</pre> | `{}` | no |
 | <a name="input_sql_execution_config"></a> [sql\_execution\_config](#input\_sql\_execution\_config) | How declared database objects are applied.<br/>data\_api (default): a module Lambda reconciles through the Redshift Data API; requires the managed admin password.<br/>provider: statements are rendered to the rendered\_sql output for a database provider in the caller.<br/>none: statements are rendered to the rendered\_sql output only.<br/>auth: iam (temporary credentials, default) or secret (admin secret). | <pre>object({<br/>    method = optional(string, "data_api")<br/>    auth   = optional(string, "iam")<br/>  })</pre> | `{}` | no |
 | <a name="input_stable_dns_config"></a> [stable\_dns\_config](#input\_stable\_dns\_config) | Optional stable DNS name (CNAME) for the warehouse endpoint, kept the same when the warehouse is replaced. Off by default. | <pre>object({<br/>    enabled         = optional(bool, false)<br/>    zone_id         = optional(string)<br/>    record_name     = optional(string)<br/>    certificate_arn = optional(string)<br/>    ttl             = optional(number, 60)<br/>  })</pre> | `{}` | no |
@@ -347,6 +407,7 @@ This eliminates the need to manage different subnet IDs variable values for each
 | <a name="output_kms_alias_name"></a> [kms\_alias\_name](#output\_kms\_alias\_name) | Name of the KMS key alias |
 | <a name="output_kms_key_arn"></a> [kms\_key\_arn](#output\_kms\_key\_arn) | ARN of the KMS key used for encryption |
 | <a name="output_kms_key_id"></a> [kms\_key\_id](#output\_kms\_key\_id) | ID of the KMS key used for encryption |
+| <a name="output_lakeformation_grants_required"></a> [lakeformation\_grants\_required](#output\_lakeformation\_grants\_required) | Lake Formation grants a Lake Formation administrator must make, outside this module, before<br/>an S3 Tables entry's lakeformation\_granted is set. Keyed by "<schema>/link", "<schema>/namespace"<br/>and "<schema>/table/<table>" (or "<schema>/tables" when all tables are read). Each value names<br/>the principal, permissions, catalog ID, database, and table (null for a database grant;<br/>table\_wildcard = true for all tables). |
 | <a name="output_log_group_names"></a> [log\_group\_names](#output\_log\_group\_names) | CloudWatch log group names by log type (audit exports and module functions) |
 | <a name="output_monthly_cost_estimate"></a> [monthly\_cost\_estimate](#output\_monthly\_cost\_estimate) | Estimated monthly cost in USD for module resources |
 | <a name="output_namespace_arn"></a> [namespace\_arn](#output\_namespace\_arn) | Redshift Serverless namespace ARN |

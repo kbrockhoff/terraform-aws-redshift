@@ -161,6 +161,12 @@ variable "s3tables_enabled" {
   default     = true
 }
 
+variable "s3tables_lakeformation_granted" {
+  description = "Set to true after the first apply, once the Lake Formation grants exist, so the module creates the S3 Tables external schema"
+  type        = bool
+  default     = false
+}
+
 variable "catalog_enabled" {
   description = "Register the namespace with the AWS Glue Data Catalog"
   type        = bool

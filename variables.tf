@@ -690,15 +690,21 @@ variable "catalog_config" {
 }
 
 variable "s3tables_config" {
-  description = "Optional read-only access to Amazon S3 Tables namespaces through Glue resource links and Lake Formation grants. Off by default."
+  description = <<-EOT
+    Optional read-only access to Amazon S3 Tables namespaces through Glue resource links. Off by default.
+    The module makes no Lake Formation changes: a Lake Formation administrator grants the workload
+    role the permissions listed in the lakeformation_grants_required output, then sets
+    lakeformation_granted on the entry so the module creates its external schema.
+  EOT
   type = object({
     enabled = optional(bool, false)
     namespaces = optional(list(object({
-      table_bucket_arn = string
-      namespace        = string
-      tables           = optional(list(string))
-      schema_name      = optional(string)
-      grant_to_roles   = optional(list(string), [])
+      table_bucket_arn      = string
+      namespace             = string
+      tables                = optional(list(string))
+      schema_name           = optional(string)
+      grant_to_roles        = optional(list(string), [])
+      lakeformation_granted = optional(bool, false)
     })), [])
   })
   default  = {}

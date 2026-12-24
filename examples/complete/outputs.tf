@@ -38,6 +38,11 @@ output "s3tables_external_schemas" {
   value       = module.main.s3tables_external_schemas
 }
 
+output "lakeformation_grants_required" {
+  description = "Lake Formation grants the Lake Formation administrator makes for S3 Tables access"
+  value       = module.main.lakeformation_grants_required
+}
+
 output "alarm_topic_arn" {
   description = "SNS topic receiving alarms and platform events"
   value       = module.main.alarm_sns_topic_arn
