@@ -206,7 +206,7 @@ def test_guard_refuses_delete_when_protected_without_aws_calls(clients):
 @pytest.mark.parametrize("action,protected", [("delete", False), ("create", True), ("update", True)])
 def test_guard_passes_otherwise_without_aws_calls(clients, action, protected):
     rs, _, redshift, _ = clients
-    assert handler.handle(event(action, guard_input(protected)), rs, redshift) == {"guard": "passed"}
+    assert handler.handle(event(action, guard_input(protected)), rs, redshift)["guard"] == "passed"
 
 
 def test_delete_takes_final_snapshot_then_removes_schedules(clients):
@@ -223,6 +223,32 @@ def test_delete_takes_final_snapshot_then_removes_schedules(clients):
     result = handler.handle(event("delete", base_input()), rs, redshift, now=NOW, sleep=no_sleep)
 
     assert result["final_snapshot_name"] == name
+
+
+def test_guard_takes_final_snapshot_before_anything_else(clients):
+    rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
+    name = f"{NS}-final-20261222103000"
+    rs_stub.add_response("create_snapshot", {"snapshot": {}}, {
+        "namespaceName": NS, "snapshotName": name, "retentionPeriod": 7, "tags": ANY})
+    rs_stub.add_response("get_snapshot", {"snapshot": {"status": "AVAILABLE"}}, {"snapshotName": name})
+    expect_settled(rs_stub)
+    inp = dict(guard_input(False), final_snapshot=True, final_snapshot_retention_days=7)
+
+    result = handler.handle(event("delete", inp), rs, redshift, now=NOW, sleep=no_sleep)
+
+    assert result == {"guard": "passed", "final_snapshot_name": name}
+
+
+def test_delete_leaves_final_snapshot_to_guard(clients):
+    rs, rs_stub, redshift, _ = clients
+    expect_settled(rs_stub)
+    rs_stub.add_response("delete_scheduled_action", {"scheduledAction": {}}, {"scheduledActionName": f"{NS}-daily"})
+    expect_settled(rs_stub)
+
+    result = handler.handle(event("delete", base_input(final_snapshot_by_guard=True)), rs, redshift, now=NOW, sleep=no_sleep)
+
+    assert result["final_snapshot_name"] is None
 
 
 def test_delete_fails_when_final_snapshot_fails(clients):

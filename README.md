@@ -139,7 +139,8 @@ The module adds no other rules; manage them with the security groups in your net
 
 ## Destroy, Final Snapshot and Deletion Protection
 
-On destroy or replacement, the warehouse operations Lambda takes a final snapshot named
+On destroy or replacement, the warehouse operations Lambda takes a final snapshot before anything
+else is removed (so it still holds the declared users, roles and grants), named
 `<namespace>-final-<yyyymmddhhmmss>` when `backup_config.final_snapshot` is true, kept for
 `final_snapshot_retention_days`. With `deletion_protection` on, destroy and replacement fail with
 `DeletionProtected` before anything is removed: a protection guard that depends on every other

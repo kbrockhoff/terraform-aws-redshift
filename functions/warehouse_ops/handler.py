@@ -381,17 +381,28 @@ def handle(event, rs, redshift, now=None, sleep=time.sleep, clock=time.monotonic
     _log("start", action=action, namespace=namespace)
 
     if inp.get("guard"):
-        # The protection guard is destroyed before every other module resource; it only checks
-        if action == "delete" and inp.get("deletion_protection"):
+        # The protection guard is destroyed before every other module resource: it refuses while
+        # protection is on, and otherwise takes the final snapshot while the warehouse is still
+        # whole (before the SQL executor drops its objects). Create and update do nothing.
+        if action != "delete":
+            return {"guard": "passed"}
+        if inp.get("deletion_protection"):
             _refuse_protected(namespace)
-        return {"guard": "passed"}
+        snapshot = None
+        if inp.get("final_snapshot"):
+            _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
+            snapshot = take_final_snapshot(rs, inp, now, sleep, clock)
+            _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
+        return {"guard": "passed", "final_snapshot_name": snapshot}
 
     if action == "delete":
         # On delete Terraform sends the last applied input
         if inp.get("deletion_protection"):
             _refuse_protected(namespace)
         _wait_settled(rs, namespace, inp["workgroup_name"], BUSY_TIMEOUT_SECONDS, sleep, clock)
-        snapshot = take_final_snapshot(rs, inp, now, sleep, clock) if inp.get("final_snapshot") else None
+        # The protection guard takes the final snapshot first when it exists
+        take = inp.get("final_snapshot") and not inp.get("final_snapshot_by_guard")
+        snapshot = take_final_snapshot(rs, inp, now, sleep, clock) if take else None
         for sched in inp.get("schedules") or []:
             _delete_schedule(rs, schedule_name(namespace, sched["label"]))
         if (inp.get("catalog") or {}).get("enabled"):

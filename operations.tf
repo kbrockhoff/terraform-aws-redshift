@@ -70,6 +70,7 @@ resource "aws_lambda_invocation" "warehouse_ops" {
     schedules                     = local.snapshot_schedules
     final_snapshot                = local.final_snapshot
     final_snapshot_retention_days = local.final_snapshot_retention_days
+    final_snapshot_by_guard       = true # aws_lambda_invocation.protection_guard
     deletion_protection           = local.deletion_protection
     catalog = {
       enabled             = local.catalog_enabled
@@ -104,7 +105,9 @@ resource "aws_lambda_invocation" "warehouse_ops" {
 
 # Deletion protection guard. It depends on every other resource in the module, so Terraform
 # creates it last and destroys it first: a destroy or namespace replacement under protection fails
-# here, before anything else is removed (beads awsrs-m09.5). Create and update do nothing.
+# here, before anything else is removed (beads awsrs-m09.5). Otherwise it takes the final snapshot
+# here, while the warehouse is still whole: the SQL executor drops its users, roles and grants
+# when it is destroyed (awsrs-m09.6). Create and update do nothing.
 resource "aws_lambda_invocation" "protection_guard" {
   count = local.create_warehouse_ops ? 1 : 0
 
@@ -112,10 +115,12 @@ resource "aws_lambda_invocation" "protection_guard" {
   lifecycle_scope = "CRUD"
 
   input = jsonencode({
-    guard               = true
-    namespace_name      = aws_redshiftserverless_namespace.this[0].namespace_name
-    workgroup_name      = aws_redshiftserverless_workgroup.this[0].workgroup_name
-    deletion_protection = local.deletion_protection
+    guard                         = true
+    namespace_name                = aws_redshiftserverless_namespace.this[0].namespace_name
+    workgroup_name                = aws_redshiftserverless_workgroup.this[0].workgroup_name
+    deletion_protection           = local.deletion_protection
+    final_snapshot                = local.final_snapshot
+    final_snapshot_retention_days = local.final_snapshot_retention_days
   })
 
   depends_on = [
