@@ -149,6 +149,19 @@ func waitWorkgroupAvailable(t *testing.T, cfg aws.Config, workgroup string, time
 	})
 }
 
+// managedResources lists the managed resources in state. Data sources are left out: Terraform
+// drops them from state when an apply or destroy stops partway.
+func managedResources(t *testing.T, opts *terraform.Options) []string {
+	t.Helper()
+	var out []string
+	for _, addr := range strings.Split(terraform.RunTerraformCommand(t, opts, "state", "list"), "\n") {
+		if addr != "" && !strings.HasPrefix(addr, "data.") && !strings.Contains(addr, ".data.") {
+			out = append(out, addr)
+		}
+	}
+	return out
+}
+
 // waitSettled waits until the namespace and workgroup both read AVAILABLE on two consecutive
 // polls, as the warehouse-ops function does. Usage limits created at the end of an apply leave
 // them busy for about a minute, and snapshots or endpoints requested meanwhile fail.

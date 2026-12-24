@@ -117,17 +117,17 @@ func TestTerraformCompleteExample(t *testing.T) {
 
 	// Under deletion protection, renaming and destroying both fail before anything is removed
 	// (the protection guard is destroyed first, beads awsrs-m09.5)
-	protectedState := terraform.RunTerraformCommand(t, opts, "state", "list")
+	protectedState := managedResources(t, opts)
 	failing.Vars["name"] = "renamed"
 	_, err = terraform.ApplyE(t, failing)
 	require.Error(t, err)
 	assert.Contains(t, normalize(err.Error()), "DeletionProtected")
-	assert.Equal(t, protectedState, terraform.RunTerraformCommand(t, opts, "state", "list"), "refused rename removed nothing")
+	assert.Equal(t, protectedState, managedResources(t, opts), "refused rename removed nothing")
 	delete(failing.Vars, "name")
 	_, err = terraform.DestroyE(t, failing)
 	require.Error(t, err)
 	assert.Contains(t, normalize(err.Error()), "DeletionProtected")
-	assert.Equal(t, protectedState, terraform.RunTerraformCommand(t, opts, "state", "list"), "refused destroy removed nothing")
+	assert.Equal(t, protectedState, managedResources(t, opts), "refused destroy removed nothing")
 
 	// Without protection, a rename takes a final snapshot of the old namespace first
 	opts.Vars["deletion_protection"] = false
@@ -152,7 +152,10 @@ func TestTerraformCompleteExample(t *testing.T) {
 	restored := copiedOptions(t, planFixture, asDeployer(map[string]interface{}{
 		"name_prefix":      generateTestNamePrefix("rst"),
 		"environment_type": "Ephemeral",
-		"backup_config":    map[string]interface{}{"restore_from": map[string]interface{}{"snapshot_name": snaps[0]}},
+		"backup_config": map[string]interface{}{"restore_from": map[string]interface{}{
+			"snapshot_name": snaps[0],
+			"kms_key_arn":   keyArn, // the snapshot is encrypted with the destroyed instance's key
+		}},
 	}))
 	defer terraform.Destroy(t, restored)
 	terraform.InitAndApply(t, restored)
