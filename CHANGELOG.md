@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.0](https://github.com/kbrockhoff/terraform-aws-redshift/compare/v0.1.0...v0.2.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* S3 Tables external schemas are created only for entries with lakeformation_granted = true. When upgrading from 0.1.0, set it in the same apply or the SQL executor drops the existing external schemas.
+
+### Bug Fixes
+
+* move Lake Formation grants outside the module (separation of duties) ([a6b16d0](https://github.com/kbrockhoff/terraform-aws-redshift/commit/a6b16d044b7e1e834f9da02a62de988fc648bbe7))
+
+
+### Miscellaneous Chores
+
+* bump minor for breaking changes before 1.0 ([e6725e3](https://github.com/kbrockhoff/terraform-aws-redshift/commit/e6725e33de7b6c58dd251712fe96bf55b9efc4e7))
+
 ## 0.1.0 (2026-12-24)
 
 
