@@ -7,3 +7,15 @@ variable "name_prefix" {
     error_message = "The name_prefix value must be between 2 and 24 characters."
   }
 }
+
+variable "tags" {
+  description = "Tags to apply to all resources."
+  type        = map(string)
+  default     = {}
+}
+
+variable "deployer_role_arn" {
+  description = "Role for the module's AWS providers to assume, such as a CI/CD role carrying the modules/deployer policies. Null uses the caller's credentials."
+  type        = string
+  default     = null
+}

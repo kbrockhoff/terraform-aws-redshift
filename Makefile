@@ -1,7 +1,7 @@
 # Terraform Brockhoff Module Makefile
 # Optimized for AI agents to reduce LLM calls and token usage
 
-.PHONY: help validate test clean format docs all status pre-commit lint check plan-examples destroy-examples
+.PHONY: help validate test test-functions clean format docs all status pre-commit lint check plan-examples destroy-examples
 
 # Default target
 .DEFAULT_GOAL := help
@@ -70,23 +70,41 @@ lint: ## Run TFLint on all Terraform files
 	fi
 
 ##@ Testing
-test: check-aws ## Run all tests
-	@echo "$(CYAN)Running tests...$(RESET)"
+FUNCTIONS_VENV := functions/.venv
+
+test-functions: ## Run Lambda function unit tests (pytest, no AWS session needed)
+	@echo "$(CYAN)Running Lambda unit tests...$(RESET)"
+	@if [ ! -x "$(FUNCTIONS_VENV)/bin/pytest" ]; then \
+		python3 -m venv $(FUNCTIONS_VENV) && \
+		$(FUNCTIONS_VENV)/bin/pip install --quiet -r functions/requirements-dev.txt; \
+	fi
+	@for fn in functions/*/; do \
+		if [ -d "$$fn/tests" ]; then \
+			(cd "$$fn" && ../../$(FUNCTIONS_VENV)/bin/pytest -q tests) || exit 1; \
+		fi; \
+	done
+	@echo "$(GREEN)✓ Lambda unit tests passed$(RESET)"
+
+test: check-aws test-functions ## Run all non-billable tests: Lambda unit tests and plan-only Terratest (creates nothing)
+	@echo "$(CYAN)Running plan-only Terratest cases...$(RESET)"
 	@cd test && go mod tidy
-	@cd test && go test -v -timeout 30m -parallel 4
-	@echo "$(GREEN)✓ All tests passed$(RESET)"
+	@cd test && go test -v -timeout 45m -parallel 8
+	@echo "$(GREEN)✓ All tests passed (no resources created)$(RESET)"
 
-test-defaults: check-aws ## Run only defaults example test
-	@echo "$(CYAN)Running defaults test...$(RESET)"
-	@cd test && go test -v -timeout 15m -run TestTerraformDefaultsExample
-	@echo "$(GREEN)✓ Defaults test passed$(RESET)"
+test-plan: test ## Alias for test
 
-test-complete: check-aws ## Run only complete example test
-	@echo "$(CYAN)Running complete test...$(RESET)"
-	@cd test && go test -v -timeout 15m -run TestTerraformCompleteExample
-	@echo "$(GREEN)✓ Complete test passed$(RESET)"
+test-apply: check-aws ## BILLABLE: run every apply/destroy Terratest case (-tags integration, up to 3 hours)
+	@echo "$(YELLOW)⚠ Creates real AWS resources and incurs costs$(RESET)"
+	@cd test && go test -v -tags integration -timeout 180m -parallel 4 -run '$(or $(RUN),.)'
+	@echo "$(GREEN)✓ Apply tests passed$(RESET)"
 
-test-enabled-false: check-aws ## Run only enabled=false test
+test-defaults: check-aws ## BILLABLE: apply/destroy the defaults example
+	@$(MAKE) test-apply RUN=TestTerraformDefaultsExample
+
+test-complete: check-aws ## BILLABLE: apply/destroy the complete example, including restore
+	@$(MAKE) test-apply RUN=TestTerraformCompleteExample
+
+test-enabled-false: check-aws ## Run only the enabled=false plan test
 	@echo "$(CYAN)Running enabled=false test...$(RESET)"
 	@cd test && go test -v -timeout 15m -run TestEnabledFalse
 	@echo "$(GREEN)✓ Enabled=false test passed$(RESET)"
@@ -179,6 +197,7 @@ clean: ## Clean up temporary files and caches
 	@find . -name "terraform.tfstate*" -delete 2>/dev/null || true
 	@find . -name "*.tfplan" -delete 2>/dev/null || true
 	@find . -name "*.log" -delete 2>/dev/null || true
+	@rm -rf .build $(FUNCTIONS_VENV) 2>/dev/null || true
 	@echo "$(GREEN)✓ Cleanup complete$(RESET)"
 
 ##@ AWS and Prerequisites
@@ -213,17 +232,37 @@ aws-info: check-aws ## Show detailed AWS session information
 ##@ AI Agent Shortcuts
 resource-count: ## Show expected resource counts for verification
 	@echo "$(CYAN)Expected Resource Counts:$(RESET)"
-	@echo "$(YELLOW)Defaults example:$(RESET) 9 resources (KMS key/alias, S3 bucket + configs, DynamoDB table)"
-	@echo "$(YELLOW)Complete example:$(RESET) 15 resources (+ SNS topic, 5 CloudWatch alarms)"
+	@echo "$(YELLOW)Defaults example:$(RESET) 16 resources (namespace, workgroup, usage limit, KMS key/alias, 3 audit log groups,"
+	@echo "                  workload/ops/scheduler roles and policies, warehouse-ops Lambda, log group and invocation)"
+	@echo "$(YELLOW)Complete example:$(RESET) 45 resources (+ endpoint access, SQL executor, alarms, events, SNS, stable DNS,"
+	@echo "                  S3 Tables fixtures and grants); 48 with Identity Center (idc_instance_arn set)"
 	@echo "$(YELLOW)Enabled=false:$(RESET) 0 resources"
 
 verify-tests: ## Verify test structure and names
 	@echo "$(CYAN)Test Verification:$(RESET)"
 	@cd test && go list -f '{{.Name}}: {{.TestGoFiles}}' . 2>/dev/null || echo "No test package found"
 	@echo "$(YELLOW)Expected tests:$(RESET)"
+	@echo "  Plan-only (no resources created):"
+	@echo "  - TestEnabledFalseCreatesNothing"
+	@echo "  - TestUsageLimitBreachActionByEnvironment"
+	@echo "  - TestValidationFailures"
+	@echo "  Apply (billable):"
 	@echo "  - TestTerraformDefaultsExample"
-	@echo "  - TestTerraformCompleteExample" 
-	@echo "  - TestEnabledFalse"
+	@echo "  - TestQueryTimeoutCancelsLongQuery"
+	@echo "  - TestTerraformCompleteExample"
+	@echo "  - TestSuppliedPasswordNeverLeaks"
+	@echo "  - TestAlarmDelivery"
+	@echo "  - TestRestoreFromSnapshot"
+	@echo "  Gated (skip without prerequisites):"
+	@echo "  - TestIdentityCenterIntegration (TEST_IDC_INSTANCE_ARN, TEST_IDC_GROUP)"
+	@echo "  - TestCatalogRegistration (TEST_CATALOG=1)"
+	@# -tags integration: the apply tests are behind that build tag and are not listed without it
+	@found="$$(cd test && go test -tags integration -list . | grep '^Test')" && \
+	  for t in TestEnabledFalseCreatesNothing TestUsageLimitBreachActionByEnvironment TestValidationFailures \
+	    TestTerraformDefaultsExample TestQueryTimeoutCancelsLongQuery TestTerraformCompleteExample \
+	    TestSuppliedPasswordNeverLeaks TestAlarmDelivery TestRestoreFromSnapshot TestIdentityCenterIntegration TestCatalogRegistration; do \
+	    echo "$$found" | grep -qx "$$t" || { echo "$(RED)✗ missing $$t$(RESET)"; exit 1; }; done && \
+	  echo "$(GREEN)✓ All expected tests found$(RESET)"
 
 ##@ Development
 update-branch: ## Update current branch with latest main (merge if exists on origin, rebase if local only)

@@ -140,6 +140,14 @@ Favor small, focused modules with clear interfaces and strong defaults. Compose 
   * What changes if a variable changes?
   * What external dependencies exist?
 * Make dependencies explicit (avoid hidden dependencies through naming/data sources).
+  * The one allowed lookup by convention is the organization's network tagging: when subnets or
+    security groups are not supplied, look them up in `dependencies.tf` by the `NetworkTags` key
+    (`private` subnets, `database` security groups) and fail the plan with a clear postcondition
+    message when nothing matches. Every other existing resource (KMS keys, SNS topics, hosted
+    zones, certificates, IAM roles) is passed in as an input, never discovered by name or tag.
+  * Security groups are never created. The one recorded exception (principles v1.3.0): with S3
+    Tables read access enabled, add a single HTTPS (443) egress rule to the looked-up database
+    security groups; never modify caller-supplied `security_group_ids`.
 * Ensure changes to variables affect only what is expected.
 
 ### Design Patterns
@@ -245,7 +253,11 @@ func getRetryableErrors() map[string]string { /* retry logic for transient error
 ### CI/CD
 
 * Use unique resource names, plan-only tests, and timeouts to control cost and conflicts.
-* Run with `make test`.
+* `make test` (and `make validate`) run only Lambda unit tests and plan-only Terratest cases; they
+  create no resources.
+* Tests that apply and destroy real resources live in `*_apply_test.go` files behind the
+  `//go:build integration` tag and run only on demand: `make test-apply` (all, or
+  `RUN=<regex>`), `make test-defaults`, `make test-complete`.
 
 ### AI Agent Guidelines
 

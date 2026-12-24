@@ -22,28 +22,6 @@ data "aws_pricing_product" "kms_keys" {
   }
 }
 
-# Custom metrics (CW:MetricMonitorUsage), not Container Insights metric storage
-data "aws_pricing_product" "cloudwatch_metrics" {
-  count = local.pricing_enabled ? 1 : 0
-
-  service_code = "AmazonCloudWatch"
-
-  filters {
-    field = "productFamily"
-    value = "Metric"
-  }
-
-  filters {
-    field = "group"
-    value = "Metric"
-  }
-
-  filters {
-    field = "regionCode"
-    value = var.region
-  }
-}
-
 # Standard resolution metric alarms
 data "aws_pricing_product" "cloudwatch_alarms" {
   count = local.pricing_enabled ? 1 : 0
@@ -84,6 +62,165 @@ data "aws_pricing_product" "sns_requests" {
   filters {
     field = "group"
     value = "SNS-Requests-Tier1"
+  }
+
+  filters {
+    field = "regionCode"
+    value = var.region
+  }
+}
+
+# Redshift Serverless on-demand compute (RPU-Hr); excludes reservations
+data "aws_pricing_product" "redshift_serverless_compute" {
+  count = local.pricing_enabled ? 1 : 0
+
+  service_code = "AmazonRedshift"
+
+  filters {
+    field = "productFamily"
+    value = "Serverless"
+  }
+
+  filters {
+    field = "description"
+    value = "Redshift Serverless compute charges"
+  }
+
+  filters {
+    field = "regionCode"
+    value = var.region
+  }
+}
+
+# Redshift Serverless managed storage (GB-Mo); provisioned RA3 storage has no storageMedia
+data "aws_pricing_product" "redshift_managed_storage" {
+  count = local.pricing_enabled ? 1 : 0
+
+  service_code = "AmazonRedshift"
+
+  filters {
+    field = "productFamily"
+    value = "Redshift Managed Storage"
+  }
+
+  filters {
+    field = "storageMedia"
+    value = "Amazon S3"
+  }
+
+  filters {
+    field = "regionCode"
+    value = var.region
+  }
+}
+
+# Redshift Serverless unique snapshot storage (GB-Mo)
+data "aws_pricing_product" "redshift_snapshot_storage" {
+  count = local.pricing_enabled ? 1 : 0
+
+  service_code = "AmazonRedshift"
+
+  filters {
+    field = "productFamily"
+    value = "Storage Snapshot"
+  }
+
+  filters {
+    field = "usageFamily"
+    value = "Serverless"
+  }
+
+  filters {
+    field = "regionCode"
+    value = var.region
+  }
+}
+
+# Secrets Manager secret-month (the managed admin secret)
+data "aws_pricing_product" "secretsmanager_secrets" {
+  count = local.pricing_enabled ? 1 : 0
+
+  service_code = "AWSSecretsManager"
+
+  filters {
+    field = "productFamily"
+    value = "Secret"
+  }
+
+  filters {
+    field = "group"
+    value = "AWSSecretsManager-Secret"
+  }
+
+  filters {
+    field = "regionCode"
+    value = var.region
+  }
+}
+
+# Lambda invocation requests
+data "aws_pricing_product" "lambda_requests" {
+  count = local.pricing_enabled ? 1 : 0
+
+  service_code = "AWSLambda"
+
+  filters {
+    field = "group"
+    value = "AWS-Lambda-Requests"
+  }
+
+  filters {
+    field = "regionCode"
+    value = var.region
+  }
+}
+
+# CloudWatch Logs standard ingestion (GB), current pricing version
+data "aws_pricing_product" "cloudwatch_logs_ingestion" {
+  count = local.pricing_enabled ? 1 : 0
+
+  service_code = "AmazonCloudWatch"
+
+  filters {
+    field = "productFamily"
+    value = "Data Payload"
+  }
+
+  filters {
+    field = "group"
+    value = "Ingested Logs"
+  }
+
+  filters {
+    field = "groupDescription"
+    value = "Existing system, application, and custom log files"
+  }
+
+  filters {
+    field = "version"
+    value = "Current"
+  }
+
+  filters {
+    field = "regionCode"
+    value = var.region
+  }
+}
+
+# CloudWatch Logs standard storage (GB-Mo), current pricing version
+data "aws_pricing_product" "cloudwatch_logs_storage" {
+  count = local.pricing_enabled ? 1 : 0
+
+  service_code = "AmazonCloudWatch"
+
+  filters {
+    field = "productFamily"
+    value = "Storage Snapshot"
+  }
+
+  filters {
+    field = "group"
+    value = "Amazon CloudWatch Standard Storage pricing current"
   }
 
   filters {
