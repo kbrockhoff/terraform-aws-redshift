@@ -261,7 +261,9 @@ module "main" {
 # Formation administrator) and never by the module or its deployer role. In practice these live
 # in the Lake Formation administrator's own stack or change process. A first apply creates the
 # workload role, the resource link and these grants; a second apply with
-# s3tables_lakeformation_granted = true creates the external schema.
+# s3tables_lakeformation_granted = true creates the external schema. Being outside the module,
+# these grants are not covered by its deletion protection: a refused rename or destroy still
+# revokes them here, which a separate administrator stack avoids.
 # ----
 
 resource "aws_lakeformation_permissions" "s3tables" {
