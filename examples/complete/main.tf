@@ -23,8 +23,8 @@ provider "aws" {
 }
 
 # Fixtures provider - always the caller's credentials. The example's own fixtures (network
-# lookups, hosted zone, S3 Tables) are not part of the module, so the deployer policies do not
-# cover them.
+# lookups, hosted zone, S3 Tables, Lake Formation grants) are not part of the module, so the
+# deployer policies do not cover them.
 provider "aws" {
   alias = "fixtures"
 }
@@ -250,6 +250,42 @@ module "main" {
       tables           = [aws_s3tables_table.orders[0].name]
       schema_name      = "sales_lake"
       grant_to_roles   = ["analyst"]
+      # Set once the grants below exist; the module then creates the external schema
+      lakeformation_granted = var.s3tables_lakeformation_granted
     }] : []
+  }
+}
+
+# ----
+# Lake Formation administrator's grants, made with the fixtures provider (the caller, a Lake
+# Formation administrator) and never by the module or its deployer role. In practice these live
+# in the Lake Formation administrator's own stack or change process. A first apply creates the
+# workload role, the resource link and these grants; a second apply with
+# s3tables_lakeformation_granted = true creates the external schema.
+# ----
+
+resource "aws_lakeformation_permissions" "s3tables" {
+  for_each = module.main.lakeformation_grants_required
+  provider = aws.fixtures
+
+  principal   = each.value.principal_arn
+  permissions = each.value.permissions
+
+  dynamic "database" {
+    for_each = each.value.table_name == null && !each.value.table_wildcard ? [1] : []
+    content {
+      catalog_id = each.value.catalog_id
+      name       = each.value.database_name
+    }
+  }
+
+  dynamic "table" {
+    for_each = each.value.table_name != null || each.value.table_wildcard ? [1] : []
+    content {
+      catalog_id    = each.value.catalog_id
+      database_name = each.value.database_name
+      name          = each.value.table_name
+      wildcard      = each.value.table_wildcard ? true : null
+    }
   }
 }

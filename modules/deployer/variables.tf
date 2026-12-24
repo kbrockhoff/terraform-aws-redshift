@@ -97,7 +97,7 @@ variable "idc_enabled" {
 }
 
 variable "s3tables_enabled" {
-  description = "Mirror of the parent's s3tables_config.enabled: grants the Glue resource link and Lake Formation permissions."
+  description = "Mirror of the parent's s3tables_config.enabled: grants the Glue resource link and S3 Tables security group egress permissions (no Lake Formation permissions)."
   type        = bool
   default     = false
 }

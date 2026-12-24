@@ -205,7 +205,9 @@ data "aws_iam_policy_document" "main" {
     }
   }
 
-  # Resource-link databases are named <namespace>_<s3 tables namespace>
+  # Resource-link databases are named <namespace>_<s3 tables namespace>. Lake Formation also
+  # requires CREATE_DATABASE on the catalog, which its administrator grants (or leaves with
+  # IAMAllowedPrincipals, the account default)
   dynamic "statement" {
     for_each = var.s3tables_enabled ? [1] : []
     content {
@@ -230,47 +232,8 @@ data "aws_iam_policy_document" "main" {
     }
   }
 
-  # Lake Formation grants on the link and the S3 Tables target; the table bucket may belong to
-  # another account. The caller must also be a Lake Formation administrator or hold grantable
-  # permissions on the target.
-  dynamic "statement" {
-    for_each = var.s3tables_enabled ? [1] : []
-    content {
-      sid    = "LakeFormationGrants"
-      effect = "Allow"
-      # GetDataAccess: Glue reads the federated S3 Tables metadata with Lake Formation vended
-      # credentials, which Lake Formation checks before it grants on the target
-      actions = [
-        "lakeformation:GetDataAccess",
-        "lakeformation:GrantPermissions",
-        "lakeformation:ListPermissions",
-        "lakeformation:RevokePermissions",
-      ]
-      resources = ["*"]
-    }
-  }
-
-  # Reads of the S3 Tables catalog that Lake Formation grants resolve
-  dynamic "statement" {
-    for_each = var.s3tables_enabled ? [1] : []
-    content {
-      sid    = "GlueS3TablesCatalogRead"
-      effect = "Allow"
-      actions = [
-        "glue:GetCatalog",
-        "glue:GetDatabase",
-        "glue:GetTable",
-        "glue:GetTables",
-      ]
-      resources = [
-        "arn:${var.partition}:glue:${var.region}:*:catalog",
-        "arn:${var.partition}:glue:${var.region}:*:catalog/s3tablescatalog",
-        "arn:${var.partition}:glue:${var.region}:*:catalog/s3tablescatalog/*",
-        "arn:${var.partition}:glue:${var.region}:*:database/s3tablescatalog/*",
-        "arn:${var.partition}:glue:${var.region}:*:table/s3tablescatalog/*",
-      ]
-    }
-  }
+  # No Lake Formation permissions: separation of duties leaves every Lake Formation grant to a
+  # Lake Formation administrator outside the pipeline (parent output lakeformation_grants_required)
 }
 
 data "aws_iam_policy_document" "operations" {

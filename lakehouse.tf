@@ -1,8 +1,10 @@
 # ----
 # Read-only Amazon S3 Tables access (FR-021). Off by default.
 # Redshift reads S3 Tables through a Glue resource link in this account's catalog that points at
-# the s3tablescatalog namespace; Lake Formation grants the workload role DESCRIBE and SELECT only.
-# The SQL executor then creates one external schema per namespace.
+# the s3tablescatalog namespace. Separation of duties: the module makes no Lake Formation
+# changes. A Lake Formation administrator grants the workload role DESCRIBE on the link and the
+# target namespace and DESCRIBE/SELECT on the tables (output lakeformation_grants_required); once
+# an entry's lakeformation_granted is set, the SQL executor creates its external schema.
 # ----
 
 locals {
@@ -60,49 +62,31 @@ resource "aws_glue_catalog_database" "s3tables_link" {
   }
 }
 
-resource "aws_lakeformation_permissions" "s3tables_link" {
-  for_each = local.s3tables_namespaces
-
-  principal   = aws_iam_role.workload[0].arn
-  permissions = ["DESCRIBE"]
-
-  database {
-    catalog_id = local.account_id
-    name       = aws_glue_catalog_database.s3tables_link[each.key].name
+# Grants made by module versions up to 0.1.0 now belong to the Lake Formation administrator:
+# forget them without revoking, so upgrading does not cut off running queries
+removed {
+  from = aws_lakeformation_permissions.s3tables_link
+  lifecycle {
+    destroy = false
   }
 }
 
-resource "aws_lakeformation_permissions" "s3tables_target_database" {
-  for_each = local.s3tables_namespaces
-
-  principal   = aws_iam_role.workload[0].arn
-  permissions = ["DESCRIBE"]
-
-  database {
-    catalog_id = "${each.value.bucket_owner}:s3tablescatalog/${each.value.bucket_name}"
-    name       = each.value.namespace
+removed {
+  from = aws_lakeformation_permissions.s3tables_target_database
+  lifecycle {
+    destroy = false
   }
 }
 
-resource "aws_lakeformation_permissions" "s3tables_tables" {
-  for_each = merge([
-    for schema, n in local.s3tables_namespaces : (
-      n.tables == null ? { "${schema}/*" = merge(n, { table = null }) } :
-      { for t in n.tables : "${schema}/${t}" => merge(n, { table = t }) }
-    )
-  ]...)
-
-  principal   = aws_iam_role.workload[0].arn
-  permissions = ["DESCRIBE", "SELECT"]
-
-  table {
-    catalog_id    = "${each.value.bucket_owner}:s3tablescatalog/${each.value.bucket_name}"
-    database_name = each.value.namespace
-    name          = each.value.table
-    wildcard      = each.value.table == null ? true : null
+removed {
+  from = aws_lakeformation_permissions.s3tables_tables
+  lifecycle {
+    destroy = false
   }
 }
 
+# The workload role's IAM side of the access; lakeformation:GetDataAccess is the IAM permission
+# to use Lake Formation vended credentials and changes no Lake Formation permission
 data "aws_iam_policy_document" "s3tables_read" {
   count = length(local.s3tables_namespaces) > 0 ? 1 : 0
 

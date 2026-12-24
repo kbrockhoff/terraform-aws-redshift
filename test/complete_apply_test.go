@@ -25,7 +25,8 @@ import (
 // Applies the complete example with the Production profile and walks the warehouse
 // lifecycle. Billable and long (about 90 minutes): run with explicit approval.
 // Prerequisite: the account has the S3 Tables integration with AWS analytics services enabled,
-// and the test identity is a Lake Formation administrator.
+// and the test identity (not the deployer role) is a Lake Formation administrator: the example
+// makes the Lake Formation grants with the caller's credentials, outside the module.
 func TestTerraformCompleteExample(t *testing.T) {
 	t.Parallel()
 	cfg := awsConfig(t)
@@ -68,7 +69,11 @@ func TestTerraformCompleteExample(t *testing.T) {
 		}
 	}()
 
+	// First apply: the workload role, resource link and the administrator's Lake Formation grants.
+	// The second creates the S3 Tables external schema now that the grants exist.
 	terraform.InitAndApply(t, opts)
+	opts.Vars["s3tables_lakeformation_granted"] = true
+	terraform.Apply(t, opts)
 	ci := readConnectionInfo(t, opts)
 	secret := aws.ToString(ci.AdminSecretArn)
 	keyArn = terraform.Output(t, opts, "kms_key_arn")
@@ -134,8 +139,11 @@ func TestTerraformCompleteExample(t *testing.T) {
 	assert.Contains(t, normalize(err.Error()), "DeletionProtected")
 	assert.Equal(t, protectedState, managedResources(t, opts), "refused destroy removed nothing")
 
-	// Without protection, a rename takes a final snapshot of the old namespace first
+	// Without protection, a rename takes a final snapshot of the old namespace first. The rename
+	// replaces the workload role and resource link the grants name, so the external schema is
+	// withdrawn first (README "S3 Tables and Lake Formation").
 	opts.Vars["deletion_protection"] = false
+	opts.Vars["s3tables_lakeformation_granted"] = false
 	terraform.Apply(t, opts)
 	opts.Vars["name"] = "renamed"
 	terraform.Apply(t, opts)
